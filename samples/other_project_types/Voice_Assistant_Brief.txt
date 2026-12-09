@@ -1,0 +1,19 @@
+Voice Assistant for Appointment Calls - Brief from Castlegate Clinics
+
+Background
+Our contact centre takes about 4,000 phone calls a day. Roughly 60% are patients booking, moving or cancelling an appointment. Callers wait eleven minutes on average. We want a voice assistant to handle these appointment calls.
+
+What we need
+1. A caller phones the existing number and speaks to the voice assistant in English or Welsh.
+2. The assistant confirms who the caller is using date of birth and postcode.
+3. The assistant books, moves or cancels an appointment by itself in our booking system (EMIS) through its API.
+4. After the change, the assistant sends the caller a confirmation text message through our SMS provider (Twilio).
+5. If the caller asks for a person, or the assistant fails to understand twice, the call is passed to a human agent in Genesys Cloud with a summary of the call so far.
+6. Every call is transcribed, and the transcript is kept for 30 days.
+7. Team leaders have a dashboard showing calls handled, calls passed to agents and average call length.
+
+Constraints
+- Calls contain health information. All processing must stay in the UK, and the solution must meet NHS DSPT requirements.
+- The assistant must answer within one second of the caller finishing speaking.
+- Accepted when 70% of appointment calls in a four-week pilot are completed without a human agent.
+- We want an MVP live in 16 weeks, starting 4 January 2027. The delivery team is in the United Kingdom.

@@ -1,0 +1,2134 @@
+{
+  "model_version": "1.0.0",
+  "source": "AI_Effort_Estimation_Calculator_v1 2.xlsm",
+  "tiers": {
+    "PoC": {
+      "kind": "Base",
+      "source": "",
+      "target": "PoC",
+      "definition": "Proof of Concept. Throwaway build that answers one question: is this technically feasible? Happy path only, synthetic or sampled data, no NFRs, no security review, no CI/CD, single environment, demo-only UI. Not deployed to real users."
+    },
+    "Pilot": {
+      "kind": "Base",
+      "source": "",
+      "target": "Pilot",
+      "definition": "Limited live trial with a controlled user cohort on real data. Basic auth, basic logging, manual operations, light NFRs, time-boxed. Refactor expected before scale-up. Usually runs in a non-production or ring-fenced environment."
+    },
+    "MVP": {
+      "kind": "Base",
+      "source": "",
+      "target": "MVP",
+      "definition": "Minimum Viable Product. Smallest releasable product slice with a real user base. Production-grade hardening on the critical path, automated deployment, core security and Responsible AI controls, documented runbooks, but deliberately reduced scope, limited HA/DR, and accepted technical debt logged."
+    },
+    "Production Grade": {
+      "kind": "Base",
+      "source": "",
+      "target": "Production Grade",
+      "definition": "Full production readiness. Complete functional scope, enforced NFRs (performance, availability, HA/DR), full security and Responsible AI gates, infrastructure as code, CI/CD, observability, cost governance, load and UAT testing, formal cutover, hypercare and operational handover."
+    },
+    "PoC to Pilot": {
+      "kind": "Transition",
+      "source": "PoC",
+      "target": "Pilot",
+      "definition": "Uplift of an existing PoC to a controlled live trial. Charges only the delta between PoC and Pilot rigour, plus a rework uplift because PoC artefacts are rarely reusable as-is, plus a mobilisation floor for re-discovery and re-baselining."
+    },
+    "PoC to MVP": {
+      "kind": "Transition",
+      "source": "PoC",
+      "target": "MVP",
+      "definition": "Uplift of an existing PoC directly to a releasable MVP. Charges the PoC-to-MVP rigour delta plus rework uplift and mobilisation floor. Expect substantial re-architecture as PoC shortcuts are unwound."
+    },
+    "PoC to Production Grade": {
+      "kind": "Transition",
+      "source": "PoC",
+      "target": "Production Grade",
+      "definition": "Uplift of an existing PoC straight to full production readiness. Charges the full rigour delta plus rework uplift and mobilisation floor. Highest-risk transition: most PoC code is replaced rather than extended."
+    },
+    "Pilot to MVP": {
+      "kind": "Transition",
+      "source": "Pilot",
+      "target": "MVP",
+      "definition": "Uplift of a running pilot into a releasable MVP. Charges the Pilot-to-MVP rigour delta plus rework uplift and mobilisation floor. Pilot learnings usually reduce requirement churn."
+    },
+    "Pilot to Production Grade": {
+      "kind": "Transition",
+      "source": "Pilot",
+      "target": "Production Grade",
+      "definition": "Uplift of a running pilot to full production readiness. Charges the Pilot-to-Production rigour delta plus rework uplift and mobilisation floor. Dominated by NFR, security, HA/DR and operational readiness work."
+    },
+    "MVP to Production Grade": {
+      "kind": "Transition",
+      "source": "MVP",
+      "target": "Production Grade",
+      "definition": "Hardening of a live MVP to full production grade. Charges the MVP-to-Production rigour delta plus rework uplift and mobilisation floor. Dominated by scale, resilience, full Responsible AI certification and technical-debt paydown."
+    },
+    "Incremental Production Grade": {
+      "kind": "Delta on live",
+      "source": "Production Grade (live)",
+      "target": "Production Grade",
+      "definition": "A delta release onto an existing, already-live production solution. Effort covers only the incremental change plus mandatory regression, impact assessment, re-certification of affected controls and release management. Platform, CI/CD and observability already exist and are reused."
+    }
+  },
+  "phases": {
+    "P01": {
+      "name": "Mobilisation & Discovery",
+      "PoC": 1,
+      "Pilot": 1,
+      "MVP": 1,
+      "Production Grade": 1
+    },
+    "P02": {
+      "name": "Requirements & Use Case Definition",
+      "PoC": 0.4,
+      "Pilot": 0.65,
+      "MVP": 0.85,
+      "Production Grade": 1
+    },
+    "P03": {
+      "name": "Data Discovery, Prep & Governance",
+      "PoC": 0.3,
+      "Pilot": 0.6,
+      "MVP": 0.8,
+      "Production Grade": 1
+    },
+    "P04": {
+      "name": "Solution & Technical Architecture",
+      "PoC": 0.35,
+      "Pilot": 0.6,
+      "MVP": 0.8,
+      "Production Grade": 1
+    },
+    "P05": {
+      "name": "Environment, Landing Zone & Platform Setup",
+      "PoC": 0.25,
+      "Pilot": 0.5,
+      "MVP": 0.75,
+      "Production Grade": 1
+    },
+    "P06": {
+      "name": "Data Pipeline, Chunking & Embedding",
+      "PoC": 0.4,
+      "Pilot": 0.65,
+      "MVP": 0.85,
+      "Production Grade": 1
+    },
+    "P07": {
+      "name": "Retrieval / Index / Knowledge Build",
+      "PoC": 0.5,
+      "Pilot": 0.7,
+      "MVP": 0.85,
+      "Production Grade": 1
+    },
+    "P08": {
+      "name": "Model Selection, Prompting & Orchestration",
+      "PoC": 0.55,
+      "Pilot": 0.75,
+      "MVP": 0.9,
+      "Production Grade": 1
+    },
+    "P09": {
+      "name": "Fine-tuning / Model Adaptation",
+      "PoC": 0.2,
+      "Pilot": 0.4,
+      "MVP": 0.7,
+      "Production Grade": 1
+    },
+    "P10": {
+      "name": "Application, API & Integration Layer",
+      "PoC": 0.25,
+      "Pilot": 0.5,
+      "MVP": 0.75,
+      "Production Grade": 1
+    },
+    "P11": {
+      "name": "Evaluation, Benchmarking & Golden Sets",
+      "PoC": 0.25,
+      "Pilot": 0.5,
+      "MVP": 0.8,
+      "Production Grade": 1
+    },
+    "P12": {
+      "name": "Responsible AI, Safety & Security",
+      "PoC": 0.1,
+      "Pilot": 0.35,
+      "MVP": 0.7,
+      "Production Grade": 1
+    },
+    "P13": {
+      "name": "MLOps / LLMOps, IaC & CI-CD",
+      "PoC": 0.05,
+      "Pilot": 0.3,
+      "MVP": 0.7,
+      "Production Grade": 1
+    },
+    "P14": {
+      "name": "Observability, Cost & FinOps",
+      "PoC": 0.1,
+      "Pilot": 0.35,
+      "MVP": 0.7,
+      "Production Grade": 1
+    },
+    "P15": {
+      "name": "Testing (Functional, Performance, UAT)",
+      "PoC": 0.15,
+      "Pilot": 0.4,
+      "MVP": 0.75,
+      "Production Grade": 1
+    },
+    "P16": {
+      "name": "Deployment, Cutover & Hypercare",
+      "PoC": 0.05,
+      "Pilot": 0.3,
+      "MVP": 0.65,
+      "Production Grade": 1
+    },
+    "P17": {
+      "name": "Documentation, Training & Handover",
+      "PoC": 0.15,
+      "Pilot": 0.4,
+      "MVP": 0.7,
+      "Production Grade": 1
+    },
+    "P18": {
+      "name": "Project Management & Governance",
+      "PoC": 0.35,
+      "Pilot": 0.55,
+      "MVP": 0.75,
+      "Production Grade": 1
+    }
+  },
+  "scale_drivers": {
+    "NONE": {
+      "baseline": 1.0,
+      "elasticity": 0.0
+    },
+    "USECASES": {
+      "baseline": 1.0,
+      "elasticity": 0.7
+    },
+    "INTEGRATIONS": {
+      "baseline": 2.0,
+      "elasticity": 0.65
+    },
+    "DATASOURCES": {
+      "baseline": 2.0,
+      "elasticity": 0.6
+    },
+    "PERSONAS": {
+      "baseline": 2.0,
+      "elasticity": 0.45
+    },
+    "CHANNELS": {
+      "baseline": 1.0,
+      "elasticity": 0.6
+    },
+    "ENVS": {
+      "baseline": 3.0,
+      "elasticity": 0.4
+    },
+    "LANGUAGES": {
+      "baseline": 1.0,
+      "elasticity": 0.5
+    },
+    "COMPONENTS": {
+      "baseline": 6.0,
+      "elasticity": 0.55
+    },
+    "DOCS": {
+      "baseline": 50000.0,
+      "elasticity": 0.3
+    }
+  },
+  "scale_floor": 0.5,
+  "transition_rework_uplift": 1.15,
+  "transition_mobilisation_floor": 0.05,
+  "incremental_scope_share": 0.3,
+  "complexity": {
+    "Low": 0.85,
+    "Medium": 1.0,
+    "High": 1.25,
+    "Very High": 1.5
+  },
+  "compliance": {
+    "None": 1.0,
+    "Internal policy only": 1.05,
+    "Regulated - moderate": 1.15,
+    "Regulated - high (BFSI/Health/Gov)": 1.3
+  },
+  "security": {
+    "Standard": 1.0,
+    "Enhanced": 1.12,
+    "Restricted / Air-gapped": 1.3
+  },
+  "ha_dr": {
+    "None (single instance)": 1.0,
+    "Zone redundant": 1.35,
+    "Region pair - active/passive": 1.6,
+    "Region pair - active/active": 2.0
+  },
+  "roles": {
+    "PM": {
+      "title": "Project / Delivery Manager",
+      "responsibilities": "Plan, scope, RAID, governance, status, stakeholder management, commercial change control"
+    },
+    "BA": {
+      "title": "Business Analyst",
+      "responsibilities": "Requirement elicitation, process mapping, acceptance criteria, UAT coordination, traceability"
+    },
+    "SA": {
+      "title": "Solution Architect",
+      "responsibilities": "End-to-end architecture, technology selection, NFR ownership, design authority, sizing, architecture decision records"
+    },
+    "AIE": {
+      "title": "AI / ML Engineer",
+      "responsibilities": "Prompt engineering, RAG pipeline, orchestration, agents, fine-tuning, model evaluation harness"
+    },
+    "DE": {
+      "title": "Data Engineer",
+      "responsibilities": "Ingestion, transformation, chunking, embedding pipelines, data quality, lineage"
+    },
+    "MLO": {
+      "title": "MLOps / LLMOps Engineer",
+      "responsibilities": "IaC, CI/CD, model and prompt registry, deployment pipelines, environment promotion, drift monitoring"
+    },
+    "SWE": {
+      "title": "Software Engineer (Full-stack)",
+      "responsibilities": "APIs, integration layer, application UI wiring, business logic, SDKs"
+    },
+    "UX": {
+      "title": "UX / UI Designer",
+      "responsibilities": "Journey design, wireframes, conversational UX, accessibility, usability testing"
+    },
+    "QA": {
+      "title": "QA / Test Engineer",
+      "responsibilities": "Test strategy, functional and regression tests, evaluation-set testing, performance testing, defect management"
+    },
+    "SEC": {
+      "title": "Security Engineer",
+      "responsibilities": "Threat modelling, identity, secrets, data protection, penetration test coordination, control evidence"
+    },
+    "SRE": {
+      "title": "SRE / Platform Engineer",
+      "responsibilities": "Landing zone, networking, observability, capacity, reliability, incident readiness, DR drills"
+    },
+    "RAI": {
+      "title": "Responsible AI / Compliance Lead",
+      "responsibilities": "Impact assessment, fairness and safety evaluation, guardrail policy, regulatory mapping, model cards"
+    }
+  },
+  "tasks": [
+    {
+      "task_id": "T001",
+      "phase": "P01",
+      "task": "Engagement kick-off, stakeholder map and RACI",
+      "primary_role": "PM",
+      "support_roles": [
+        "SA",
+        "BA"
+      ],
+      "base_days": 2.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T002",
+      "phase": "P01",
+      "task": "Discovery workshops: business problem, value hypothesis, success metrics",
+      "primary_role": "BA",
+      "support_roles": [
+        "SA",
+        "PM"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "USECASES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T003",
+      "phase": "P01",
+      "task": "Current-state landscape, systems and constraints assessment",
+      "primary_role": "SA",
+      "support_roles": [
+        "BA"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "INTEGRATIONS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T004",
+      "phase": "P01",
+      "task": "Feasibility assessment and go/no-go recommendation",
+      "primary_role": "SA",
+      "support_roles": [
+        "AIE"
+      ],
+      "base_days": 2.0,
+      "scale_driver": "USECASES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T005",
+      "phase": "P01",
+      "task": "Delivery plan, RAID log and governance cadence set-up",
+      "primary_role": "PM",
+      "support_roles": [
+        "SA"
+      ],
+      "base_days": 2.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T006",
+      "phase": "P02",
+      "task": "Functional requirement elicitation and user story writing",
+      "primary_role": "BA",
+      "support_roles": [
+        "UX",
+        "SA"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "USECASES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T007",
+      "phase": "P02",
+      "task": "Non-functional requirement definition (performance, availability, retention, SLA)",
+      "primary_role": "SA",
+      "support_roles": [
+        "SRE",
+        "BA"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T008",
+      "phase": "P02",
+      "task": "Persona definition and user journey mapping",
+      "primary_role": "UX",
+      "support_roles": [
+        "BA"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "PERSONAS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T009",
+      "phase": "P02",
+      "task": "Acceptance criteria and requirements traceability matrix",
+      "primary_role": "BA",
+      "support_roles": [
+        "QA"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "USECASES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T010",
+      "phase": "P02",
+      "task": "Conversational / interaction design and wireframes",
+      "primary_role": "UX",
+      "support_roles": [
+        "BA",
+        "SWE"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "CHANNELS",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T011",
+      "phase": "P02",
+      "task": "Scope baseline, MoSCoW prioritisation and change-control agreement",
+      "primary_role": "PM",
+      "support_roles": [
+        "BA",
+        "SA"
+      ],
+      "base_days": 2.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T012",
+      "phase": "P03",
+      "task": "Data source discovery, profiling and quality assessment",
+      "primary_role": "DE",
+      "support_roles": [
+        "BA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "DATASOURCES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T013",
+      "phase": "P03",
+      "task": "Data access, entitlement and data-sharing agreement facilitation",
+      "primary_role": "DE",
+      "support_roles": [
+        "SEC",
+        "PM"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "DATASOURCES",
+      "applies_to": "BOTH",
+      "uplift": "COMP"
+    },
+    {
+      "task_id": "T014",
+      "phase": "P03",
+      "task": "Data classification, PII/PHI identification and masking strategy",
+      "primary_role": "SEC",
+      "support_roles": [
+        "DE",
+        "RAI"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "DATASOURCES",
+      "applies_to": "BOTH",
+      "uplift": "COMP"
+    },
+    {
+      "task_id": "T015",
+      "phase": "P03",
+      "task": "Data governance, lineage and retention design",
+      "primary_role": "DE",
+      "support_roles": [
+        "SEC"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "DATASOURCES",
+      "applies_to": "BOTH",
+      "uplift": "COMP"
+    },
+    {
+      "task_id": "T016",
+      "phase": "P03",
+      "task": "Corpus curation, de-duplication and content-quality remediation",
+      "primary_role": "DE",
+      "support_roles": [
+        "AIE"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "DOCS",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T017",
+      "phase": "P03",
+      "task": "Ground-truth / golden dataset construction with SME validation",
+      "primary_role": "AIE",
+      "support_roles": [
+        "BA",
+        "QA"
+      ],
+      "base_days": 7.0,
+      "scale_driver": "USECASES",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T018",
+      "phase": "P04",
+      "task": "Target solution architecture and component decomposition",
+      "primary_role": "SA",
+      "support_roles": [
+        "AIE",
+        "SRE"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "COMPONENTS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T019",
+      "phase": "P04",
+      "task": "Technical component design specification per component",
+      "primary_role": "SA",
+      "support_roles": [
+        "AIE",
+        "SWE",
+        "DE"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "COMPONENTS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T020",
+      "phase": "P04",
+      "task": "Integration and interface design (contracts, auth, error handling)",
+      "primary_role": "SA",
+      "support_roles": [
+        "SWE"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "INTEGRATIONS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T021",
+      "phase": "P04",
+      "task": "Architecture Decision Records and design authority review",
+      "primary_role": "SA",
+      "support_roles": [
+        "PM"
+      ],
+      "base_days": 2.0,
+      "scale_driver": "COMPONENTS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T022",
+      "phase": "P04",
+      "task": "Capacity, sizing and platform footprint model",
+      "primary_role": "SA",
+      "support_roles": [
+        "SRE"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T023",
+      "phase": "P04",
+      "task": "Security architecture, identity and network design",
+      "primary_role": "SEC",
+      "support_roles": [
+        "SA",
+        "SRE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "SEC"
+    },
+    {
+      "task_id": "T024",
+      "phase": "P04",
+      "task": "HA/DR, resilience and business continuity design",
+      "primary_role": "SRE",
+      "support_roles": [
+        "SA"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T025",
+      "phase": "P05",
+      "task": "Subscription / account, landing zone and network foundation",
+      "primary_role": "SRE",
+      "support_roles": [
+        "SEC"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "ENVS",
+      "applies_to": "BOTH",
+      "uplift": "SEC"
+    },
+    {
+      "task_id": "T026",
+      "phase": "P05",
+      "task": "Identity, RBAC, managed identity and secret management set-up",
+      "primary_role": "SEC",
+      "support_roles": [
+        "SRE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "ENVS",
+      "applies_to": "BOTH",
+      "uplift": "SEC"
+    },
+    {
+      "task_id": "T027",
+      "phase": "P05",
+      "task": "AI platform / model endpoint provisioning and quota management",
+      "primary_role": "MLO",
+      "support_roles": [
+        "SRE",
+        "AIE"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "ENVS",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T028",
+      "phase": "P05",
+      "task": "Vector store / search index provisioning and configuration",
+      "primary_role": "MLO",
+      "support_roles": [
+        "DE"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "ENVS",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T029",
+      "phase": "P05",
+      "task": "Data platform and storage provisioning",
+      "primary_role": "SRE",
+      "support_roles": [
+        "DE"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "ENVS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T030",
+      "phase": "P05",
+      "task": "Developer workstation, repository, branch policy and toolchain set-up",
+      "primary_role": "MLO",
+      "support_roles": [
+        "SWE"
+      ],
+      "base_days": 2.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T031",
+      "phase": "P06",
+      "task": "Ingestion connector build per source system",
+      "primary_role": "DE",
+      "support_roles": [
+        "SWE"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "DATASOURCES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T032",
+      "phase": "P06",
+      "task": "Document parsing, OCR and layout extraction pipeline",
+      "primary_role": "DE",
+      "support_roles": [
+        "AIE"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "DOCS",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T033",
+      "phase": "P06",
+      "task": "Chunking strategy design, implementation and tuning",
+      "primary_role": "AIE",
+      "support_roles": [
+        "DE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T034",
+      "phase": "P06",
+      "task": "Metadata enrichment and taxonomy tagging",
+      "primary_role": "DE",
+      "support_roles": [
+        "BA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "DATASOURCES",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T035",
+      "phase": "P06",
+      "task": "Embedding pipeline build, batch and incremental",
+      "primary_role": "DE",
+      "support_roles": [
+        "AIE",
+        "MLO"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T036",
+      "phase": "P06",
+      "task": "Data transformation, cleansing and validation rules",
+      "primary_role": "DE",
+      "support_roles": [
+        "QA"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "DATASOURCES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T037",
+      "phase": "P06",
+      "task": "Change data capture / refresh and re-index scheduling",
+      "primary_role": "DE",
+      "support_roles": [
+        "MLO"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "DATASOURCES",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T038",
+      "phase": "P07",
+      "task": "Index schema, field and filter design",
+      "primary_role": "AIE",
+      "support_roles": [
+        "DE"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T039",
+      "phase": "P07",
+      "task": "Retrieval strategy build (hybrid, semantic, keyword, filters)",
+      "primary_role": "AIE",
+      "support_roles": [
+        "DE"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "USECASES",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T040",
+      "phase": "P07",
+      "task": "Re-ranking and relevance tuning against the golden set",
+      "primary_role": "AIE",
+      "support_roles": [
+        "QA"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "USECASES",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T041",
+      "phase": "P07",
+      "task": "Retrieval quality measurement harness (recall@k, MRR, nDCG)",
+      "primary_role": "AIE",
+      "support_roles": [
+        "QA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T042",
+      "phase": "P08",
+      "task": "Model selection, benchmarking and trade-off analysis",
+      "primary_role": "AIE",
+      "support_roles": [
+        "SA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T043",
+      "phase": "P08",
+      "task": "System prompt and prompt-template engineering",
+      "primary_role": "AIE",
+      "support_roles": [
+        "BA"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "USECASES",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T044",
+      "phase": "P08",
+      "task": "Orchestration / agent flow implementation (tools, routing, memory)",
+      "primary_role": "AIE",
+      "support_roles": [
+        "SWE"
+      ],
+      "base_days": 8.0,
+      "scale_driver": "USECASES",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T045",
+      "phase": "P08",
+      "task": "Structured output, function calling and schema enforcement",
+      "primary_role": "AIE",
+      "support_roles": [
+        "SWE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "INTEGRATIONS",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T046",
+      "phase": "P08",
+      "task": "Grounding, citation and source-attribution implementation",
+      "primary_role": "AIE",
+      "support_roles": [
+        "SWE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T047",
+      "phase": "P08",
+      "task": "Prompt versioning, registry and A/B experiment framework",
+      "primary_role": "MLO",
+      "support_roles": [
+        "AIE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T048",
+      "phase": "P08",
+      "task": "Token, latency and cost optimisation (caching, routing, truncation)",
+      "primary_role": "AIE",
+      "support_roles": [
+        "SA"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T049",
+      "phase": "P09",
+      "task": "Fine-tuning / adaptation feasibility and dataset preparation",
+      "primary_role": "AIE",
+      "support_roles": [
+        "DE"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T050",
+      "phase": "P09",
+      "task": "Fine-tune execution, hyperparameter sweep and checkpoint selection",
+      "primary_role": "AIE",
+      "support_roles": [
+        "MLO"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T051",
+      "phase": "P09",
+      "task": "Adapted model evaluation against baseline and promotion decision",
+      "primary_role": "AIE",
+      "support_roles": [
+        "QA",
+        "SA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T052",
+      "phase": "P10",
+      "task": "API layer and service implementation",
+      "primary_role": "SWE",
+      "support_roles": [
+        "SA"
+      ],
+      "base_days": 8.0,
+      "scale_driver": "USECASES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T053",
+      "phase": "P10",
+      "task": "Front-end / channel implementation",
+      "primary_role": "SWE",
+      "support_roles": [
+        "UX"
+      ],
+      "base_days": 10.0,
+      "scale_driver": "CHANNELS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T054",
+      "phase": "P10",
+      "task": "Downstream / upstream system integration build",
+      "primary_role": "SWE",
+      "support_roles": [
+        "DE"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "INTEGRATIONS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T055",
+      "phase": "P10",
+      "task": "Authentication, authorisation and session handling in the application",
+      "primary_role": "SWE",
+      "support_roles": [
+        "SEC"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "SEC"
+    },
+    {
+      "task_id": "T056",
+      "phase": "P10",
+      "task": "Business rules, workflow and exception handling",
+      "primary_role": "SWE",
+      "support_roles": [
+        "BA"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "USECASES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T057",
+      "phase": "P10",
+      "task": "Localisation and multi-language enablement",
+      "primary_role": "SWE",
+      "support_roles": [
+        "UX"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "LANGUAGES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T058",
+      "phase": "P10",
+      "task": "Accessibility conformance implementation and audit",
+      "primary_role": "UX",
+      "support_roles": [
+        "SWE",
+        "QA"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "CHANNELS",
+      "applies_to": "BOTH",
+      "uplift": "COMP"
+    },
+    {
+      "task_id": "T059",
+      "phase": "P11",
+      "task": "Evaluation framework design (metrics, rubrics, thresholds)",
+      "primary_role": "AIE",
+      "support_roles": [
+        "QA",
+        "RAI"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T060",
+      "phase": "P11",
+      "task": "Automated evaluation harness build and CI wiring",
+      "primary_role": "AIE",
+      "support_roles": [
+        "MLO",
+        "QA"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T061",
+      "phase": "P11",
+      "task": "Groundedness, faithfulness and hallucination-rate measurement",
+      "primary_role": "AIE",
+      "support_roles": [
+        "RAI",
+        "QA"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "USECASES",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T062",
+      "phase": "P11",
+      "task": "Human-in-the-loop review process and SME evaluation rounds",
+      "primary_role": "BA",
+      "support_roles": [
+        "AIE",
+        "RAI"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "USECASES",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T063",
+      "phase": "P11",
+      "task": "Regression evaluation baseline and drift thresholds",
+      "primary_role": "AIE",
+      "support_roles": [
+        "MLO"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T064",
+      "phase": "P12",
+      "task": "Responsible AI impact assessment and regulatory mapping",
+      "primary_role": "RAI",
+      "support_roles": [
+        "SA",
+        "SEC"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "USECASES",
+      "applies_to": "AI",
+      "uplift": "COMP"
+    },
+    {
+      "task_id": "T065",
+      "phase": "P12",
+      "task": "Content safety, guardrail and jailbreak-resistance implementation",
+      "primary_role": "RAI",
+      "support_roles": [
+        "AIE",
+        "SEC"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "SEC"
+    },
+    {
+      "task_id": "T066",
+      "phase": "P12",
+      "task": "Bias, fairness and representational-harm testing",
+      "primary_role": "RAI",
+      "support_roles": [
+        "AIE",
+        "QA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "USECASES",
+      "applies_to": "AI",
+      "uplift": "COMP"
+    },
+    {
+      "task_id": "T067",
+      "phase": "P12",
+      "task": "Threat modelling including prompt injection and data exfiltration",
+      "primary_role": "SEC",
+      "support_roles": [
+        "AIE",
+        "SA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "SEC"
+    },
+    {
+      "task_id": "T068",
+      "phase": "P12",
+      "task": "Security testing, VAPT coordination and remediation",
+      "primary_role": "SEC",
+      "support_roles": [
+        "SWE",
+        "QA"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "SEC"
+    },
+    {
+      "task_id": "T069",
+      "phase": "P12",
+      "task": "Model card, transparency note and audit evidence pack",
+      "primary_role": "RAI",
+      "support_roles": [
+        "SA",
+        "BA"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "COMP"
+    },
+    {
+      "task_id": "T070",
+      "phase": "P12",
+      "task": "Privacy review, DPIA and data residency conformance",
+      "primary_role": "SEC",
+      "support_roles": [
+        "RAI",
+        "DE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "DATASOURCES",
+      "applies_to": "BOTH",
+      "uplift": "COMP"
+    },
+    {
+      "task_id": "T071",
+      "phase": "P13",
+      "task": "Infrastructure as Code modules and parameterisation",
+      "primary_role": "MLO",
+      "support_roles": [
+        "SRE"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "ENVS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T072",
+      "phase": "P13",
+      "task": "CI/CD pipeline build with quality and security gates",
+      "primary_role": "MLO",
+      "support_roles": [
+        "SWE",
+        "SEC"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "ENVS",
+      "applies_to": "BOTH",
+      "uplift": "SEC"
+    },
+    {
+      "task_id": "T073",
+      "phase": "P13",
+      "task": "Environment promotion, configuration and release strategy",
+      "primary_role": "MLO",
+      "support_roles": [
+        "SRE",
+        "PM"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "ENVS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T074",
+      "phase": "P13",
+      "task": "Model / prompt registry, versioning and rollback mechanism",
+      "primary_role": "MLO",
+      "support_roles": [
+        "AIE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T075",
+      "phase": "P13",
+      "task": "Automated re-index / retraining trigger pipeline",
+      "primary_role": "MLO",
+      "support_roles": [
+        "DE",
+        "AIE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T076",
+      "phase": "P14",
+      "task": "Telemetry, tracing and structured logging implementation",
+      "primary_role": "SRE",
+      "support_roles": [
+        "SWE",
+        "AIE"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "COMPONENTS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T077",
+      "phase": "P14",
+      "task": "Dashboards, alerting and SLO definition",
+      "primary_role": "SRE",
+      "support_roles": [
+        "SA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T078",
+      "phase": "P14",
+      "task": "Token and cost telemetry, budget alerts and FinOps guardrails",
+      "primary_role": "SRE",
+      "support_roles": [
+        "SA",
+        "MLO"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T079",
+      "phase": "P14",
+      "task": "Quality and drift monitoring in production",
+      "primary_role": "MLO",
+      "support_roles": [
+        "AIE",
+        "RAI"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T080",
+      "phase": "P14",
+      "task": "Feedback capture loop and continuous-improvement backlog",
+      "primary_role": "BA",
+      "support_roles": [
+        "AIE",
+        "UX"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "CHANNELS",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T081",
+      "phase": "P15",
+      "task": "Test strategy, test plan and test environment data set-up",
+      "primary_role": "QA",
+      "support_roles": [
+        "BA",
+        "MLO"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T082",
+      "phase": "P15",
+      "task": "Functional and integration test design and execution",
+      "primary_role": "QA",
+      "support_roles": [
+        "SWE"
+      ],
+      "base_days": 8.0,
+      "scale_driver": "USECASES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T083",
+      "phase": "P15",
+      "task": "Automated regression suite build",
+      "primary_role": "QA",
+      "support_roles": [
+        "SWE"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "USECASES",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T084",
+      "phase": "P15",
+      "task": "Performance, load and soak testing",
+      "primary_role": "QA",
+      "support_roles": [
+        "SRE",
+        "SA"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T085",
+      "phase": "P15",
+      "task": "Resilience, failover and DR test execution",
+      "primary_role": "SRE",
+      "support_roles": [
+        "QA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T086",
+      "phase": "P15",
+      "task": "UAT facilitation, defect triage and sign-off",
+      "primary_role": "BA",
+      "support_roles": [
+        "QA",
+        "PM"
+      ],
+      "base_days": 6.0,
+      "scale_driver": "PERSONAS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T087",
+      "phase": "P16",
+      "task": "Cutover plan, runbook and rollback procedure",
+      "primary_role": "SRE",
+      "support_roles": [
+        "PM",
+        "SA"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T088",
+      "phase": "P16",
+      "task": "Production deployment execution and smoke validation",
+      "primary_role": "MLO",
+      "support_roles": [
+        "SRE",
+        "QA"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "ENVS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T089",
+      "phase": "P16",
+      "task": "Go-live command centre and hypercare support",
+      "primary_role": "SRE",
+      "support_roles": [
+        "SWE",
+        "AIE",
+        "PM"
+      ],
+      "base_days": 8.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T090",
+      "phase": "P16",
+      "task": "Service transition, SLA agreement and operational readiness review",
+      "primary_role": "PM",
+      "support_roles": [
+        "SRE",
+        "SA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T091",
+      "phase": "P17",
+      "task": "Solution, architecture and operations documentation",
+      "primary_role": "SA",
+      "support_roles": [
+        "SWE",
+        "SRE"
+      ],
+      "base_days": 5.0,
+      "scale_driver": "COMPONENTS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T092",
+      "phase": "P17",
+      "task": "Admin, prompt-maintenance and content-curation guides",
+      "primary_role": "BA",
+      "support_roles": [
+        "AIE"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "AI",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T093",
+      "phase": "P17",
+      "task": "End-user training material and enablement sessions",
+      "primary_role": "BA",
+      "support_roles": [
+        "UX"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "PERSONAS",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T094",
+      "phase": "P17",
+      "task": "Knowledge transfer to the run team and shadowing",
+      "primary_role": "SA",
+      "support_roles": [
+        "SRE",
+        "SWE"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T095",
+      "phase": "P18",
+      "task": "Programme management, reporting and stakeholder governance",
+      "primary_role": "PM",
+      "support_roles": [
+        "SA"
+      ],
+      "base_days": 10.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T096",
+      "phase": "P18",
+      "task": "Risk, issue, dependency and assumption management",
+      "primary_role": "PM",
+      "support_roles": [
+        "SA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T097",
+      "phase": "P18",
+      "task": "Vendor, licence and procurement coordination",
+      "primary_role": "PM",
+      "support_roles": [
+        "SA",
+        "SEC"
+      ],
+      "base_days": 3.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    },
+    {
+      "task_id": "T098",
+      "phase": "P18",
+      "task": "Quality assurance of deliverables and phase-gate reviews",
+      "primary_role": "PM",
+      "support_roles": [
+        "QA",
+        "SA"
+      ],
+      "base_days": 4.0,
+      "scale_driver": "NONE",
+      "applies_to": "BOTH",
+      "uplift": "NONE"
+    }
+  ],
+  "config": {
+    "hours_per_day": 9.0,
+    "working_days_per_week": 5,
+    "productive_utilisation": 1.0,
+    "leave_and_buffer": 0.0,
+    "contingency": 0.1,
+    "pm_overhead": 0.12,
+    "max_fte_per_role": 20.0,
+    "max_ramp_per_week": 80.0,
+    "phase_overlap": 0.5,
+    "min_fte_granularity": 0.25,
+    "confidence_threshold": 0.95,
+    "max_rounds_per_requirement": 10,
+    "range_base_pct": 0.1,
+    "range_per_assumption_pct": 0.015,
+    "range_cap_pct": 0.35
+  },
+  "rate_card": {
+    "currency": "USD",
+    "is_placeholder": true,
+    "day_rates": {
+      "PM": 200.0,
+      "BA": 200.0,
+      "SA": 200.0,
+      "AIE": 200.0,
+      "DE": 200.0,
+      "MLO": 200.0,
+      "SWE": 200.0,
+      "UX": 200.0,
+      "QA": 200.0,
+      "SEC": 200.0,
+      "SRE": 200.0,
+      "RAI": 200.0
+    }
+  },
+  "calendars": {
+    "India": {
+      "code": "IN",
+      "hours_per_day": 9.0,
+      "holidays": [
+        {
+          "date": "2026-01-26",
+          "name": "Republic Day"
+        },
+        {
+          "date": "2026-03-04",
+          "name": "Holi"
+        },
+        {
+          "date": "2026-03-21",
+          "name": "Eid ul-Fitr"
+        },
+        {
+          "date": "2026-08-15",
+          "name": "Independence Day"
+        },
+        {
+          "date": "2026-10-02",
+          "name": "Mahatma Gandhi Jayanti"
+        },
+        {
+          "date": "2026-10-18",
+          "name": "Dusshera"
+        },
+        {
+          "date": "2026-10-20",
+          "name": "Dussehra"
+        },
+        {
+          "date": "2026-11-08",
+          "name": "Diwali"
+        },
+        {
+          "date": "2026-12-25",
+          "name": "Christmas Day"
+        }
+      ],
+      "recurring": [
+        {
+          "md": "01-26",
+          "name": "Republic Day"
+        },
+        {
+          "md": "08-15",
+          "name": "Independence Day"
+        },
+        {
+          "md": "10-02",
+          "name": "Gandhi Jayanti"
+        }
+      ]
+    },
+    "United Kingdom": {
+      "code": "UK",
+      "hours_per_day": 7.0,
+      "holidays": [
+        {
+          "date": "2026-01-01",
+          "name": "New Year's Day"
+        },
+        {
+          "date": "2026-04-03",
+          "name": "Good Friday"
+        },
+        {
+          "date": "2026-04-06",
+          "name": "Easter Monday"
+        },
+        {
+          "date": "2026-05-04",
+          "name": "Early May Bank Holiday"
+        },
+        {
+          "date": "2026-05-25",
+          "name": "Spring Bank Holiday"
+        },
+        {
+          "date": "2026-08-31",
+          "name": "Summer Bank Holiday"
+        },
+        {
+          "date": "2026-12-25",
+          "name": "Christmas Day"
+        },
+        {
+          "date": "2026-12-28",
+          "name": "Boxing Day (Observed)"
+        }
+      ],
+      "recurring": [
+        {
+          "md": "12-25",
+          "name": "Christmas Day"
+        },
+        {
+          "md": "12-26",
+          "name": "Boxing Day"
+        }
+      ]
+    },
+    "United States": {
+      "code": "US",
+      "hours_per_day": 8.0,
+      "holidays": [
+        {
+          "date": "2026-01-01",
+          "name": "New Year's Day"
+        },
+        {
+          "date": "2026-01-19",
+          "name": "Martin Luther King Jr. Day"
+        },
+        {
+          "date": "2026-05-25",
+          "name": "Memorial Day"
+        },
+        {
+          "date": "2026-06-19",
+          "name": "Juneteenth"
+        },
+        {
+          "date": "2026-07-04",
+          "name": "Independence Day"
+        },
+        {
+          "date": "2026-09-07",
+          "name": "Labor Day"
+        },
+        {
+          "date": "2026-11-26",
+          "name": "Thanksgiving Day"
+        },
+        {
+          "date": "2026-12-25",
+          "name": "Christmas Day"
+        }
+      ],
+      "recurring": [
+        {
+          "md": "01-01",
+          "name": "New Year"
+        },
+        {
+          "md": "06-19",
+          "name": "Juneteenth"
+        },
+        {
+          "md": "07-04",
+          "name": "Independence Day"
+        },
+        {
+          "md": "11-11",
+          "name": "Veterans Day"
+        },
+        {
+          "md": "12-25",
+          "name": "Christmas"
+        }
+      ]
+    },
+    "European Union": {
+      "code": "EU",
+      "hours_per_day": 7.5,
+      "holidays": [
+        {
+          "date": "2026-01-01",
+          "name": "New Year's Day"
+        },
+        {
+          "date": "2026-05-01",
+          "name": "Labour Day"
+        },
+        {
+          "date": "2026-12-25",
+          "name": "Christmas Day"
+        }
+      ],
+      "recurring": [
+        {
+          "md": "01-01",
+          "name": "New Year"
+        },
+        {
+          "md": "05-01",
+          "name": "Labour Day"
+        },
+        {
+          "md": "12-25",
+          "name": "Christmas"
+        }
+      ]
+    },
+    "Singapore": {
+      "code": "SG",
+      "hours_per_day": 8.5,
+      "holidays": [
+        {
+          "date": "2026-01-01",
+          "name": "New Year's Day"
+        },
+        {
+          "date": "2026-02-17",
+          "name": "Chinese New Year"
+        },
+        {
+          "date": "2026-05-01",
+          "name": "Labour Day"
+        },
+        {
+          "date": "2026-08-09",
+          "name": "National Day"
+        },
+        {
+          "date": "2026-12-25",
+          "name": "Christmas Day"
+        }
+      ],
+      "recurring": [
+        {
+          "md": "01-01",
+          "name": "New Year"
+        },
+        {
+          "md": "05-01",
+          "name": "Labour Day"
+        },
+        {
+          "md": "08-09",
+          "name": "National Day"
+        },
+        {
+          "md": "12-25",
+          "name": "Christmas"
+        }
+      ]
+    },
+    "United Arab Emirates": {
+      "code": "AE",
+      "hours_per_day": 8.0,
+      "holidays": [
+        {
+          "date": "2026-01-01",
+          "name": "New Year's Day"
+        },
+        {
+          "date": "2026-03-21",
+          "name": "Eid Al Fitr"
+        },
+        {
+          "date": "2026-05-27",
+          "name": "Arafat Day"
+        },
+        {
+          "date": "2026-05-28",
+          "name": "Eid Al Adha"
+        },
+        {
+          "date": "2026-12-01",
+          "name": "Commemoration Day"
+        },
+        {
+          "date": "2026-12-02",
+          "name": "National Day"
+        }
+      ],
+      "recurring": [
+        {
+          "md": "01-01",
+          "name": "New Year"
+        },
+        {
+          "md": "12-01",
+          "name": "Commemoration Day"
+        },
+        {
+          "md": "12-02",
+          "name": "National Day"
+        },
+        {
+          "md": "12-03",
+          "name": "National Day"
+        }
+      ]
+    },
+    "Australia": {
+      "code": "AU",
+      "hours_per_day": 7.5,
+      "holidays": [
+        {
+          "date": "2026-01-01",
+          "name": "New Year's Day"
+        },
+        {
+          "date": "2026-01-26",
+          "name": "Australia Day"
+        },
+        {
+          "date": "2026-04-25",
+          "name": "Anzac Day"
+        },
+        {
+          "date": "2026-12-25",
+          "name": "Christmas Day"
+        },
+        {
+          "date": "2026-12-26",
+          "name": "Boxing Day"
+        }
+      ],
+      "recurring": [
+        {
+          "md": "01-01",
+          "name": "New Year"
+        },
+        {
+          "md": "01-26",
+          "name": "Australia Day"
+        },
+        {
+          "md": "04-25",
+          "name": "Anzac Day"
+        },
+        {
+          "md": "12-25",
+          "name": "Christmas"
+        },
+        {
+          "md": "12-26",
+          "name": "Boxing Day"
+        }
+      ]
+    },
+    "Canada": {
+      "code": "CA",
+      "hours_per_day": 8.0,
+      "holidays": [
+        {
+          "date": "2026-01-01",
+          "name": "New Year's Day"
+        },
+        {
+          "date": "2026-07-01",
+          "name": "Canada Day"
+        },
+        {
+          "date": "2026-12-25",
+          "name": "Christmas Day"
+        }
+      ],
+      "recurring": [
+        {
+          "md": "01-01",
+          "name": "New Year"
+        },
+        {
+          "md": "07-01",
+          "name": "Canada Day"
+        },
+        {
+          "md": "12-25",
+          "name": "Christmas"
+        }
+      ]
+    },
+    "Japan": {
+      "code": "JP",
+      "hours_per_day": 8.0,
+      "holidays": [
+        {
+          "date": "2026-01-01",
+          "name": "New Year's Day"
+        },
+        {
+          "date": "2026-02-11",
+          "name": "National Foundation Day"
+        },
+        {
+          "date": "2026-04-29",
+          "name": "Showa Day"
+        },
+        {
+          "date": "2026-05-03",
+          "name": "Constitution Day"
+        },
+        {
+          "date": "2026-05-04",
+          "name": "Greenery Day"
+        }
+      ],
+      "recurring": [
+        {
+          "md": "01-01",
+          "name": "New Year"
+        },
+        {
+          "md": "02-11",
+          "name": "National Foundation Day"
+        },
+        {
+          "md": "04-29",
+          "name": "Showa Day"
+        },
+        {
+          "md": "05-03",
+          "name": "Constitution Day"
+        },
+        {
+          "md": "05-04",
+          "name": "Greenery Day"
+        },
+        {
+          "md": "05-05",
+          "name": "Children's Day"
+        },
+        {
+          "md": "11-03",
+          "name": "Culture Day"
+        },
+        {
+          "md": "11-23",
+          "name": "Labour Thanksgiving"
+        }
+      ]
+    },
+    "Philippines": {
+      "code": "PH",
+      "hours_per_day": 8,
+      "holidays": [],
+      "recurring": [
+        {
+          "md": "01-01",
+          "name": "New Year"
+        },
+        {
+          "md": "06-12",
+          "name": "Independence Day"
+        },
+        {
+          "md": "11-30",
+          "name": "Bonifacio Day"
+        },
+        {
+          "md": "12-25",
+          "name": "Christmas"
+        },
+        {
+          "md": "12-30",
+          "name": "Rizal Day"
+        }
+      ]
+    }
+  }
+}

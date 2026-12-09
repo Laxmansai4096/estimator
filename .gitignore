@@ -1,0 +1,18 @@
+﻿.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+*.sqlite3
+*.db
+chat_timelines/
+.pytest_cache/
+
+# Estimator runtime data (client documents, database, API keys)
+estimator_data/
+.deepeval/
+backups/
+
+# Client data - never commit
+testing/
+reference/

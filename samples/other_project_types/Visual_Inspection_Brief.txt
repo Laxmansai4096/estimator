@@ -1,0 +1,19 @@
+Automated Visual Inspection of Bottle Caps - Brief from Harlow Beverages
+
+Background
+At our Leeds bottling plant, two operators per shift check bottle caps by eye for defects. They miss about 3% of defective caps and the line runs at 600 bottles a minute. We want cameras and software to do this check.
+
+What we need
+1. Cameras over line 4 take a photo of every bottle cap. The software decides within 80 milliseconds whether the cap is good or defective.
+2. Defects to detect: missing cap, tilted cap, broken tamper ring and wrong colour cap.
+3. A defective bottle is rejected by sending a signal to the line's Siemens PLC, which fires the reject arm.
+4. The shift supervisor has a screen at the line showing the reject count per hour and the last 50 rejected images.
+5. Every rejected image is stored for 90 days so quality engineers can review it.
+6. Quality engineers can mark a rejected image as a false reject, and those corrections are used to improve the model.
+
+Constraints
+- The software runs on an industrial PC with a GPU next to the line. The plant network has no internet access.
+- We can provide about 20,000 images from a trial camera; around 400 of them show defects. They are not labelled.
+- Accepted when it detects at least 99% of defective caps with fewer than 0.5% false rejects, over a two-week trial on line 4.
+- This is a proof of concept on one line. We want it running in 10 weeks. The delivery team is in the United Kingdom.
+- Users: shift supervisors and quality engineers.

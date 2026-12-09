@@ -1,0 +1,19 @@
+Customer Churn Prediction - Brief from Orbit Telecom
+
+Background
+Orbit Telecom loses about 2.1% of its prepaid mobile customers every month. The retention team calls customers at random today. We want a model that predicts which customers are likely to leave in the next 30 days, so the retention team can call the right ones.
+
+What we need
+1. A prediction model that gives every active prepaid customer a churn risk score from 0 to 100, refreshed every week.
+2. The model is trained on 24 months of history from two sources: the billing data warehouse (Snowflake) and the CRM (Salesforce).
+3. For each high-risk customer the retention team sees the top three reasons behind the score.
+4. Every Monday the scored list of the 5,000 highest-risk customers is loaded into Salesforce as a call campaign.
+5. A dashboard for the retention manager shows the weekly score distribution and how many called customers stayed.
+6. The model is retrained every month and its accuracy is monitored; we are told when accuracy drops.
+
+Constraints
+- All data stays in our Azure tenant in the UK South region. Customer data is personal data under UK GDPR.
+- There are about 1.8 million active prepaid customers.
+- The pilot is accepted when the top 10% of scores contain at least 40% of the customers who actually leave, measured on three months of held-out data.
+- We want a pilot in 12 weeks, starting 1 February 2027. The delivery team works from India.
+- Users: retention agents and the retention manager.

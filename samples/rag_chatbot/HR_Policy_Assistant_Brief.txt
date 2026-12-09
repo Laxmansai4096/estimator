@@ -1,0 +1,21 @@
+HR Policy Assistant - project brief (Lumen Logistics)
+
+Background. Lumen Logistics has about 2,500 employees in India. HR receives around 300 policy questions a week by email, and most of them are answered in existing policy documents. We want a chatbot that answers these questions from our own documents.
+
+Goal. Cut the HR helpdesk email volume for policy questions by 40% within three months of launch.
+
+What we need.
+1. Document ingestion. The assistant must load our HR policy documents from the HR SharePoint site. There are about 400 documents, in PDF and Word format, all in English. Documents that change in SharePoint must be picked up again automatically.
+2. Question answering. Employees ask questions in English in a chat window and get an answer written only from the policy documents. Every answer must show the documents it used, with a link. When the documents do not contain the answer, the assistant must say so and offer to hand over to HR.
+3. Hand-over to HR. When the assistant cannot answer, the employee can raise a ticket to the HR helpdesk from the chat, with the conversation attached.
+4. Feedback and reporting. Employees can rate each answer with thumbs up or down. HR administrators see a weekly report of the number of questions, the unanswered questions and the ratings.
+
+Users. Two kinds of user: employees and HR administrators. Employees reach the assistant through a web chat on the intranet.
+
+Constraints. Employee data must stay in our Azure tenant in the Central India region. Sign-in must use our company single sign-on. Answers should appear within 10 seconds.
+
+Delivery. This is an MVP planned over 10 weeks, starting on 1 March 2027, delivered by a team in India. We expect three environments: development, test and production.
+
+Out of scope. Payroll questions and anything that needs an employee's personal records are out of scope. A mobile app is not part of this MVP.
+
+Assumption. Our HR team will provide 100 sample questions with approved answers for testing.

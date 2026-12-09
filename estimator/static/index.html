@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BRD Studio · Delivery Estimator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%232563eb%22/%3E%3C/svg%3E">
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <form id="login-form" class="login-card">
+      <div class="gateway-pill">ENTERPRISE WORKSPACE GATEWAY</div>
+      <div class="brand-lg"><span class="bolt">⚡</span>BRD Studio</div>
+      <p class="sub">Requirements in. Clarified scope, effort and resource plan out.</p>
+      <div class="auth-tabs"><button type="button" class="auth-tab active" data-auth="signin">Sign in</button><button type="button" class="auth-tab" data-auth="create">Create account</button></div>
+      <label>User name<input name="username" required minlength="2" maxlength="60" autocomplete="username" placeholder="e.g. first.last"></label>
+      <label class="only-create hidden">Your name (shown to colleagues)<input name="display_name" maxlength="80" autocomplete="name"></label>
+      <label>Password<input name="password" type="password" required minlength="8" maxlength="200" autocomplete="current-password"></label>
+      <label class="only-create hidden">Repeat password<input name="password2" type="password" minlength="8" maxlength="200" autocomplete="new-password"></label>
+      <button class="btn primary wide" type="submit" id="login-submit">Sign in ➔</button>
+      <p class="hint" id="login-hint"></p>
+      <div id="login-error" class="error"></div>
+      <div class="login-foot">🔒 Client-isolated workspaces · ⚡ Synchronised real-time state</div>
+    </form>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="topbar">
+      <div class="brand"><span class="burger">☰</span><span><span class="bolt">⚡</span>BRD Studio</span><span class="slash">/</span><span class="platform">Delivery Estimator</span></div>
+      <nav id="top-stages" class="top-stages"></nav>
+      <div class="top-right">
+        <span id="llm-pill" class="pill"></span>
+        <span id="user-chip" class="user-chip"></span>
+        <button id="change-pw" class="btn sm" title="Change your password">🔑 Password</button>
+        <button id="logout" class="btn sm">⎋ Logout</button>
+      </div>
+    </header>
+    <div class="layout">
+      <aside class="sidebar">
+        <div id="side-user"></div>
+        <div class="side-section" id="side-nav"></div>
+        <div class="side-head">
+          <span>📂 Client workspaces</span>
+          <button id="new-client" class="icon-btn" title="New client">+</button>
+        </div>
+        <div id="client-list" class="client-list"></div>
+      </aside>
+      <main id="main" class="main"></main>
+    </div>
+  </div>
+
+  <div id="modal" class="modal hidden"><div class="modal-card" id="modal-card"></div></div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

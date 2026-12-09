@@ -1,0 +1,1103 @@
+"""Estimator API. Run with:  python run_estimator.py   (http://127.0.0.1:8100)
+
+Every project route resolves a store.Scope through `project_scope`, which checks the bearer token and that the
+project belongs to the client and the user may access it. Handlers that call the LLM are plain `def`, so
+FastAPI runs them in a worker thread and the event loop never blocks.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import documents, engine, exports, llm, model_store, scoping, solution, store
+from . import requirements_engine as rq
+
+log = logging.getLogger("estimator")
+STATIC = Path(__file__).resolve().parent / "static"
+ROLES = ("ARCHITECT", "ADMIN")
+
+app = FastAPI(title="AI Delivery Estimator", version=engine.ENGINE_VERSION)
+store.init()
+llm.load_settings()
+
+
+class _UserAISettings:
+    """Each architect chooses their own AI provider. This puts the signed-in user's choice in force for the request;
+    a user who has not chosen one uses the shared settings."""
+
+    def __init__(self, app):
+        self.inner = app
+
+    async def __call__(self, scope, receive, send):
+        token = None
+        if scope["type"] == "http" and scope.get("path", "").startswith("/api/"):
+            auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1")
+            user = store.user_for_token(auth.removeprefix("Bearer ").strip())
+            if user:
+                token = llm.use_settings(llm.settings_for(user["id"]))
+        try:
+            await self.inner(scope, receive, send)
+        finally:
+            if token is not None:
+                llm.reset_settings(token)
+
+
+app.add_middleware(_UserAISettings)
+
+
+# --------------------------------------------------------------------------- errors
+@app.exception_handler(store.AccessDenied)
+def _denied(_, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=403)
+
+
+@app.exception_handler(store.NotFound)
+def _nf(_, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=404)
+
+
+@app.exception_handler(llm.LLMUnavailable)
+def _llm(_, exc):
+    return JSONResponse({"detail": str(exc), "llm_error": True}, status_code=503)
+
+
+@app.exception_handler(ValueError)
+def _bad(_, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
+# --------------------------------------------------------------------------- auth
+def current_user(authorization: str = Header(default="")) -> Dict[str, Any]:
+    token = authorization.removeprefix("Bearer ").strip()
+    user = store.user_for_token(token)
+    if not user:
+        raise HTTPException(401, "Sign in required")
+    user["token"] = token
+    return user
+
+
+def require(*roles):
+    def dep(user=Depends(current_user)):
+        if user["role"] not in roles:
+            raise HTTPException(403, f"Requires role: {', '.join(roles)}")
+        return user
+    return dep
+
+
+def project_scope(client_id: str, project_id: str, user=Depends(current_user)) -> store.Scope:
+    return store.scope_for(user, client_id, project_id)
+
+
+def editable_scope(s: store.Scope = Depends(project_scope), user=Depends(current_user)) -> store.Scope:
+    return s
+
+
+class LoginIn(BaseModel):
+    username: str = Field(min_length=2, max_length=60)
+    password: str = Field(default="", max_length=200)
+    role: str = "ARCHITECT"
+    display_name: str = Field(default="", max_length=80)
+
+
+def _open_signin() -> bool:
+    """Automated runs (tests, evaluation, sample builder) sign in by name and role. Never set this on a shared server."""
+    return os.getenv("ESTIMATOR_OPEN_SIGNIN") == "1"
+
+
+_failed: Dict[str, List[float]] = {}
+
+
+def _throttle(name: str) -> None:
+    recent = [t for t in _failed.get(name, []) if time.time() - t < 300]
+    _failed[name] = recent
+    if len(recent) >= 8:
+        raise HTTPException(429, "Too many failed sign-in attempts. Wait five minutes and try again.")
+
+
+def _user_out(u):
+    return {k: u.get(k) for k in ("id", "username", "display_name", "role", "created_at", "has_password")}
+
+
+@app.get("/api/auth/info")
+def auth_info():
+    return {"first_account": store.user_count() == 0}
+
+
+@app.post("/api/login")
+def login(body: LoginIn):
+    if _open_signin():
+        role = body.role.upper()
+        if role not in ROLES:
+            raise HTTPException(400, f"role must be one of {ROLES}")
+        return store.login(body.username, role, body.display_name)
+    name = body.username.strip().lower()
+    _throttle(name)
+    try:
+        out = store.authenticate(name, body.password)
+    except store.AuthError as e:
+        _failed.setdefault(name, []).append(time.time())
+        raise HTTPException(401, str(e))
+    _failed.pop(name, None)
+    return out
+
+
+@app.post("/api/register")
+def register(body: LoginIn):
+    if len(body.password) < 8:
+        raise HTTPException(400, "Choose a password of at least 8 characters.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@-]{1,59}", body.username.strip()):
+        raise HTTPException(400, "User name: 2 to 60 letters, digits, dot, dash, underscore or @, with no spaces.")
+    try:
+        return store.register(body.username, body.password, body.display_name)   # the first account becomes the administrator
+    except store.AuthError as e:
+        raise HTTPException(409, str(e))
+
+
+class PasswordIn(BaseModel):
+    current: str = Field(default="", max_length=200)
+    new: str = Field(min_length=8, max_length=200)
+
+
+@app.put("/api/me/password")
+def change_password(body: PasswordIn, user=Depends(current_user)):
+    if not store.check_password(user["id"], body.current):
+        raise HTTPException(400, "Current password is not correct.")
+    store.update_user(user["id"], password=body.new)
+    return store.authenticate(user["username"], body.new)   # other sessions are signed out; this one gets a new token
+
+
+class UserPatch(BaseModel):
+    role: Optional[str] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=200)
+
+
+@app.get("/api/admin/users")
+def admin_users(user=Depends(require("ADMIN"))):
+    return [_user_out(u) for u in store.list_users()]
+
+
+@app.patch("/api/admin/users/{uid}")
+def admin_user_update(uid: str, body: UserPatch, user=Depends(require("ADMIN"))):
+    role = body.role.upper() if body.role else None
+    if role and role not in ROLES:
+        raise HTTPException(400, f"role must be one of {ROLES}")
+    try:
+        return _user_out(store.update_user(uid, role=role, password=body.password))
+    except store.AuthError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/logout")
+def logout(user=Depends(current_user)):
+    store.logout(user["token"])
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(user=Depends(current_user)):
+    return {"user": {k: user[k] for k in ("id", "username", "display_name", "role")}, "llm": llm.status(),
+            "open_signin": _open_signin()}
+
+
+# --------------------------------------------------------------------------- clients and projects
+class ClientIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    industry: str = ""
+
+
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+
+
+@app.get("/api/clients")
+def clients(user=Depends(current_user)):
+    return store.list_clients(user)
+
+
+@app.post("/api/clients")
+def create_client(body: ClientIn, user=Depends(require("ARCHITECT", "ADMIN"))):
+    return store.create_client(user, body.name, body.industry)
+
+
+class MemberIn(BaseModel):
+    username: str
+
+
+@app.post("/api/clients/{client_id}/members")
+def add_member(client_id: str, body: MemberIn, user=Depends(require("ARCHITECT", "ADMIN"))):
+    store.add_member(user, client_id, body.username)
+    return {"ok": True}
+
+
+@app.get("/api/clients/{client_id}/members")
+def members(client_id: str, user=Depends(current_user)):
+    return store.list_members(user, client_id)
+
+
+@app.get("/api/clients/{client_id}/projects")
+def projects(client_id: str, user=Depends(current_user)):
+    return store.list_projects(user, client_id)
+
+
+@app.post("/api/clients/{client_id}/projects")
+def create_project(client_id: str, body: ProjectIn, user=Depends(require("ARCHITECT", "ADMIN"))):
+    s = store.create_project(user, client_id, body.name)
+    return {"id": s.project_id, "client_id": s.client_id}
+
+
+P = "/api/clients/{client_id}/projects/{project_id}"
+
+
+@app.get(P)
+def project_state(s: store.Scope = Depends(project_scope)):
+    p = store.get_project(s)
+    model = model_store.get_model()
+    reqs = store.list_requirements(s)
+    return {
+        "project": {k: p[k] for k in ("id", "client_id", "name", "status", "intake_text", "created_at", "updated_at")},
+        "client_name": store.client_name(s),
+        "profile": p["profile"], "profile_fields": rq.PROFILE_FIELDS, "profile_options": rq.profile_options(model),
+        "rubric": {k: {"label": v["label"], "weight": v["weight"]} for k, v in rq.RUBRIC.items()},
+        "question_owners": store.QUESTION_OWNERS,
+        "documents": [{"id": d["id"], "filename": d["filename"], "created_at": d["created_at"],
+                       "chars": (d["meta"] or {}).get("chars"), "workbook_fields": len((d["meta"] or {}).get("profile", {}))}
+                      for d in store.list_documents(s)],
+        "requirements": reqs,
+        "assumptions": store.list_assumptions(s),
+        "client_questions": rq.ensure_question_priorities(s),
+        "effort_only": _effort_only(model),
+        "estimates": store.list_estimates(s),
+        "tailoring": p["tailoring"] or {},
+        "readiness": rq.readiness(s) if reqs else None,
+        "suggested_drivers": rq.suggested_drivers(s) if reqs else None,
+        "llm": llm.status(),
+        "assumed_parameters": _assumed_parameters(s),
+        "scope": scoping.public(_scope(s)),
+        "extras": solution.extras(s),
+        "output_folder": str(store.project_dir(s.client_id, s.project_id) / "output"),
+    }
+
+
+def _effort_only(model=None) -> bool:
+    """Effort only, as in the reference workbook: no cost and no low-to-high range anywhere. An administrator can switch
+    cost and range on under Default settings."""
+    return not bool((model or model_store.get_model())["config"].get("show_cost_and_range", False))
+
+
+def _assumed_parameters(s: store.Scope) -> List[Dict[str, Any]]:
+    """Delivery parameters nobody has given yet, running on a typical value."""
+    prof = store.get_project(s)["profile"] or {}
+    return [{"field": f, "label": rq.PROFILE_FIELDS[f]["label"], "value": v.get("value"),
+             "basis": v.get("evidence") if str(v.get("evidence") or "").startswith(("Counted", "From the kind")) else ""}
+            for f, v in prof.items() if f in rq.PROFILE_FIELDS and (v or {}).get("source") == "derived"]
+
+
+def _scope(s: store.Scope) -> Optional[Dict[str, Any]]:
+    """The kind of solution worked out for this project, if any."""
+    return ((store.get_project(s)["profile"] or {}).get("_scope") or {}).get("value")
+
+
+class ScopeIn(BaseModel):
+    enabled: Optional[bool] = None
+    capabilities: Optional[Dict[str, bool]] = None
+
+
+@app.put(P + "/scope")
+def put_scope(body: ScopeIn, s: store.Scope = Depends(editable_scope)):
+    """The architect corrects what the solution needs, or switches the fitting of the task list on or off."""
+    prof = store.get_project(s)["profile"] or {}
+    scope = (prof.get("_scope") or {}).get("value") or rq.detect_scope(s)
+    prof = store.get_project(s)["profile"] or {}
+    if body.enabled is not None:
+        scope["enabled"] = body.enabled
+    for key, needed in (body.capabilities or {}).items():
+        if key not in scoping.CAPABILITIES:
+            raise HTTPException(400, f"Unknown capability {key}")
+        cur = scope["capabilities"].get(key) or {}
+        if bool(cur.get("needed")) != needed:
+            scope["capabilities"][key] = {"needed": needed, "by": "architect", "quote": ""}
+    prof["_scope"] = {"value": scope, "source": "architect"}
+    store.update_project(s, profile_json=prof)
+    store.audit(s, "scope.change", ", ".join(k for k, v in scope["capabilities"].items() if v.get("needed")))
+    return scoping.public(scope)
+
+
+@app.post(P + "/scope/detect")
+def detect_scope(s: store.Scope = Depends(editable_scope)):
+    """Work out the kind of solution again from the requirements."""
+    return scoping.public(rq.detect_scope(s))
+
+
+@app.delete(P)
+def delete_project(s: store.Scope = Depends(editable_scope)):
+    store.delete_project(s)
+    return {"ok": True}
+
+
+class IntakeIn(BaseModel):
+    text: str = Field(max_length=400_000)
+
+
+@app.put(P + "/intake")
+def save_intake(body: IntakeIn, s: store.Scope = Depends(editable_scope)):
+    store.update_project(s, intake_text=body.text)
+    store.audit(s, "intake.save", f"{len(body.text)} chars")
+    return {"ok": True}
+
+
+@app.post(P + "/documents")
+async def upload(file: UploadFile = File(...), s: store.Scope = Depends(editable_scope)):
+    name = Path(file.filename or "upload").name
+    ext = Path(name).suffix.lower()
+    if ext not in documents.ALLOWED:
+        raise HTTPException(400, f"Unsupported file type {ext}")
+    doc_id = store.new_id()
+    stem = "".join(ch if ch.isalnum() or ch in "-_ " else "_" for ch in Path(name).stem)[:80].strip() or "document"
+    dest = s.folder("input") / f"{stem}_{doc_id[:6]}{ext}"
+    size = 0
+    with open(dest, "wb") as fh:
+        while chunk := await file.read(1024 * 1024):
+            size += len(chunk)
+            if size > documents.MAX_BYTES:
+                fh.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(413, "File larger than 25 MB")
+            fh.write(chunk)
+    try:
+        text, meta = documents.extract(dest, name)
+    except documents.UnsupportedFile as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(400, str(exc))
+    meta["bytes"] = size
+    store._insert("documents", s, {"id": doc_id, "filename": name, "stored_path": str(dest), "text": text,
+                                   "meta_json": meta, "created_at": store.now()})
+    store.audit(s, "document.upload", name)
+    return {"id": doc_id, "filename": name, "chars": meta["chars"], "workbook_fields": len(meta.get("profile", {}))}
+
+
+@app.delete(P + "/documents/{doc_id}")
+def delete_document(doc_id: str, s: store.Scope = Depends(editable_scope)):
+    d = store._get("documents", s, doc_id)
+    Path(d["stored_path"]).unlink(missing_ok=True)
+    store._delete("documents", s, "id=?", (doc_id,))
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- clarification
+@app.post(P + "/analyze")
+def analyze(s: store.Scope = Depends(editable_scope)):
+    result = rq.analyze(s)
+    return {"result": result, "next": rq.next_step(s)}
+
+
+@app.post(P + "/clarify-auto")
+def clarify_auto(s: store.Scope = Depends(editable_scope)):
+    """One slice of the automatic pass: the AI checks requirements and files its questions as open questions.
+    The browser calls this until `done` is true, then asks for the estimate."""
+    return rq.auto_pass(s)
+
+
+@app.post(P + "/next")
+def next_step(s: store.Scope = Depends(editable_scope)):
+    return rq.next_step(s)
+
+
+class AnswerIn(BaseModel):
+    mode: str = "answer"
+    text: str = Field(default="", max_length=20_000)
+    owner: str = ""
+
+
+@app.post(P + "/requirements/{rid}/answer")
+def answer(rid: str, body: AnswerIn, s: store.Scope = Depends(editable_scope)):
+    return rq.answer(s, rid, body.mode, body.text, body.owner)
+
+
+@app.post(P + "/requirements/{rid}/close")
+def close(rid: str, s: store.Scope = Depends(editable_scope)):
+    return rq.close_with_assumptions(s, rid)
+
+
+@app.post(P + "/requirements/{rid}/reopen")
+def reopen(rid: str, s: store.Scope = Depends(editable_scope)):
+    rq.reopen(s, rid)
+    return rq.next_step(s)
+
+
+@app.get(P + "/requirements/{rid}/turns")
+def turns(rid: str, s: store.Scope = Depends(project_scope)):
+    return store.list_turns(s, rid)
+
+
+class ReqIn(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    description: str = Field(min_length=3, max_length=5000)
+    category: str = "Functional"
+    priority: str = "Must"
+
+
+@app.post(P + "/requirements")
+def add_req(body: ReqIn, s: store.Scope = Depends(editable_scope)):
+    existing = store.list_requirements(s)
+    n = max([int(r["ref"].split("-")[1]) for r in existing if r["ref"].startswith("REQ-")] + [0]) + 1
+    rid = store.add_requirement(s, {"ref": f"REQ-{n:03d}", **body.model_dump()})
+    store.audit(s, "requirement.add", body.title)
+    return store.get_requirement(s, rid)
+
+
+class ReqPatch(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[str] = None
+    priority: Optional[str] = None
+    keep: Optional[bool] = None  # the architect confirms a requirement the AI could not trace to the client material
+
+
+@app.patch(P + "/requirements/{rid}")
+def patch_req(rid: str, body: ReqPatch, s: store.Scope = Depends(editable_scope)):
+    fields = {k: v for k, v in body.model_dump().items() if v is not None}
+    if fields.pop("keep", None):
+        fields["source_verified"] = 1
+        store.audit(s, "requirement.keep", store.get_requirement(s, rid)["ref"])
+    if "priority" in fields and fields["priority"] not in ("Must", "Should", "Could", "Won't"):
+        raise HTTPException(400, "priority must be Must, Should, Could or Won't")
+    if "description" in fields or "title" in fields:
+        fields.update(status="open", pending={})  # changed text must be re-assessed
+    store.update_requirement(s, rid, **fields)
+    return store.get_requirement(s, rid)
+
+
+@app.delete(P + "/requirements/{rid}")
+def delete_req(rid: str, s: store.Scope = Depends(editable_scope)):
+    if store.get_requirement(s, rid)["kind"] == "profile":
+        raise HTTPException(400, "The delivery-parameter item cannot be deleted")
+    store.delete_requirement(s, rid)
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- profile, assumptions, client questions
+@app.patch(P + "/profile")
+def patch_profile(body: Dict[str, Any], s: store.Scope = Depends(editable_scope)):
+    for field, value in body.items():
+        if field not in rq.PROFILE_FIELDS:
+            raise HTTPException(400, f"Unknown field {field}")
+        if value in (None, ""):
+            prof = store.get_project(s)["profile"]
+            prof.pop(field, None)
+            store.update_project(s, profile_json=prof)
+        elif not rq.set_profile_value(s, field, value, "architect", "Set by architect"):
+            raise HTTPException(400, f"Invalid value for {rq.PROFILE_FIELDS[field]['label']}: {value}")
+    reqs = [r for r in store.list_requirements(s) if r["kind"] == "profile"]
+    if reqs:
+        st = rq.profile_status(s)
+        done = not st["missing"] and not st["unconfirmed"]
+        store.update_requirement(s, reqs[0]["id"], confidence=st["confidence"], rubric={"_profile": st},
+                                 **({"status": "clarified", "pending": {}} if done else {}))
+    return {"profile": store.get_project(s)["profile"], "readiness": rq.readiness(s)}
+
+
+class AssumptionIn(BaseModel):
+    text: Optional[str] = None
+    status: Optional[str] = None
+
+
+@app.post(P + "/assumptions")
+def add_assumption(body: AssumptionIn, s: store.Scope = Depends(editable_scope)):
+    if not body.text:
+        raise HTTPException(400, "text required")
+    return {"id": store.add_assumption(s, body.text, "manual", status="accepted")}
+
+
+@app.patch(P + "/assumptions/{aid}")
+def patch_assumption(aid: str, body: AssumptionIn, s: store.Scope = Depends(editable_scope)):
+    fields = {k: v for k, v in body.model_dump().items() if v is not None}
+    if fields.get("status") and fields["status"] not in ("proposed", "accepted", "rejected", "stated"):
+        raise HTTPException(400, "bad status")
+    store.update_assumption(s, aid, **fields)
+    if fields.get("status") == "rejected":  # the gap it covered must be clarified again
+        a = next(x for x in store.list_assumptions(s) if x["id"] == aid)
+        if a["requirement_id"]:
+            rq.reopen(s, a["requirement_id"])
+    return {"ok": True}
+
+
+class AssumptionChange(BaseModel):
+    text: str = Field(min_length=2, max_length=4000)
+
+
+@app.post(P + "/assumptions/{aid}/replace")
+def replace_assumption(aid: str, body: AssumptionChange, s: store.Scope = Depends(editable_scope)):
+    """The assumption is wrong and the architect says what is true. Treated as the answer to its question."""
+    return rq.replace_assumption(s, aid, body.text)
+
+
+@app.post(P + "/assumptions/{aid}/remove")
+def remove_assumption(aid: str, s: store.Scope = Depends(editable_scope)):
+    """The assumption is not valid: its question is open again."""
+    return rq.remove_assumption(s, aid)
+
+
+@app.post(P + "/assumptions/accept-all")
+def accept_all(s: store.Scope = Depends(editable_scope)):
+    """Go ahead on what is assumed: open questions take their stated assumption and typical parameter values are confirmed."""
+    out = rq.assume_open_questions(s)
+    prof = store.get_project(s)["profile"] or {}
+    confirmed = 0
+    for f, v in prof.items():
+        if (v or {}).get("source") in ("derived", "ai") and rq.set_profile_value(s, f, v["value"], "architect", "Accepted by the architect"):
+            confirmed += 1
+    if confirmed:
+        patch_profile({}, s)
+    return {"assumed": out["assumed"], "confirmed_parameters": confirmed, "readiness": rq.readiness(s)}
+
+
+@app.delete(P + "/assumptions/{aid}")
+def delete_assumption(aid: str, s: store.Scope = Depends(editable_scope)):
+    store.delete_assumption(s, aid)
+    return {"ok": True}
+
+
+class CQAnswer(BaseModel):
+    answer: str = Field(min_length=1, max_length=20_000)
+
+
+@app.post(P + "/client-questions/{qid}/answer")
+def answer_cq(qid: str, body: CQAnswer, s: store.Scope = Depends(editable_scope)):
+    with rq.project_lock(s):
+        rq.answer_client_question(s, qid, body.answer, "typed")
+    store.audit(s, "questions.answer", "1 answer typed")
+    return {"ok": True, "readiness": rq.readiness(s)}
+
+
+class CQPatch(BaseModel):
+    owner: Optional[str] = None
+    question: Optional[str] = Field(default=None, min_length=3, max_length=4000)
+
+
+@app.patch(P + "/client-questions/{qid}")
+def patch_cq(qid: str, body: CQPatch, s: store.Scope = Depends(editable_scope)):
+    fields = {k: v for k, v in body.model_dump().items() if v is not None}
+    if "owner" in fields and fields["owner"] not in store.QUESTION_OWNERS:
+        raise HTTPException(400, "Unknown owner")
+    store.update_client_question(s, qid, **fields)
+    return store.get_client_question(s, qid)
+
+
+class MatchIn(BaseModel):
+    text: str = Field(min_length=5, max_length=200_000)
+    owner: str = ""
+
+
+@app.post(P + "/open-questions/match")
+def match_answers(body: MatchIn, s: store.Scope = Depends(editable_scope)):
+    """Pasted reply -> proposed answers. Nothing is saved until /open-questions/answers is called."""
+    return rq.match_answers(s, body.text, body.owner)
+
+
+class AnswerItem(BaseModel):
+    question_id: str
+    answer: str = Field(min_length=1, max_length=20_000)
+
+
+class AnswersIn(BaseModel):
+    items: List[AnswerItem]
+    source: str = "reply"
+
+
+@app.post(P + "/open-questions/answers")
+def apply_answers(body: AnswersIn, s: store.Scope = Depends(editable_scope)):
+    src = body.source if body.source in ("reply", "sheet", "typed") else "reply"
+    return rq.apply_answers(s, [i.model_dump() for i in body.items], src)
+
+
+@app.post(P + "/open-questions/import")
+async def import_sheet(file: UploadFile = File(...), s: store.Scope = Depends(editable_scope)):
+    """Upload the exported open-questions workbook with the Answer column filled in."""
+    if Path(file.filename or "").suffix.lower() not in (".xlsx", ".xlsm"):
+        raise HTTPException(400, "Upload the exported .xlsx with the Answer column filled in, or paste the reply instead.")
+    data = await file.read(documents.MAX_BYTES + 1)
+    if len(data) > documents.MAX_BYTES:
+        raise HTTPException(413, "File larger than 25 MB")
+    tmp = s.folder("input") / f".answers_{store.new_id()}.xlsx"
+    tmp.write_bytes(data)
+    try:
+        items = rq.parse_answer_sheet(tmp, s)
+    except Exception as exc:  # noqa: BLE001 - a corrupt workbook is a user error
+        raise HTTPException(400, f"Could not read the workbook: {exc}")
+    finally:
+        tmp.unlink(missing_ok=True)
+    if not items:
+        raise HTTPException(400, "No filled-in answers for open questions were found (the ID and Answer columns are needed).")
+    return rq.apply_answers(s, items, "sheet")
+
+
+class AssumeIn(BaseModel):
+    question_ids: Optional[List[str]] = None
+    owner: str = ""
+
+
+@app.post(P + "/open-questions/assume")
+def assume_questions(body: AssumeIn, s: store.Scope = Depends(editable_scope)):
+    return rq.assume_open_questions(s, body.question_ids, body.owner)
+
+
+def _owner_arg(owner: str) -> str:
+    if owner and owner not in store.QUESTION_OWNERS:
+        raise HTTPException(400, "Unknown owner")
+    return owner
+
+
+@app.get(P + "/client-questions.docx")
+def cq_docx(owner: str = "", s: store.Scope = Depends(project_scope)):
+    data = exports.client_questions_docx(store.client_name(s), store.get_project(s)["name"], rq.ensure_question_priorities(s),
+                                         store.list_requirements(s), store.QUESTION_OWNERS, _owner_arg(owner))
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": 'attachment; filename="open_questions.docx"'})
+
+
+@app.get(P + "/open-questions.xlsx")
+def cq_xlsx(owner: str = "", s: store.Scope = Depends(project_scope)):
+    data = exports.open_questions_xlsx(store.client_name(s), store.get_project(s)["name"], rq.ensure_question_priorities(s),
+                                       store.list_requirements(s), store.QUESTION_OWNERS, _owner_arg(owner))
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="open_questions.xlsx"'})
+
+
+# --------------------------------------------------------------------------- tailoring and estimates
+@app.post(P + "/tailoring")
+def tailoring(s: store.Scope = Depends(editable_scope)):
+    return rq.propose_tailoring(s)
+
+
+class TailorAccept(BaseModel):
+    add: List[str] = []
+    remove: List[str] = []
+
+
+@app.put(P + "/tailoring/accept")
+def tailoring_accept(body: TailorAccept, s: store.Scope = Depends(editable_scope)):
+    t = store.get_project(s)["tailoring"] or {}
+    for x in t.get("add", []):
+        x["accepted"] = x["task_id"] in body.add
+    for x in t.get("remove", []):
+        x["accepted"] = x["task_id"] in body.remove
+    store.update_project(s, tailoring_json=t)
+    return t
+
+
+@app.post(P + "/estimates")
+def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
+    model = model_store.get_model()
+    if quick:   # a first estimate straight after analysis: empty parameters take typical values, marked for confirmation
+        filled = rq.fill_typical_parameters(s)
+        if filled:
+            store.audit(s, "estimate.quick", "typical values for: " + ", ".join(filled))
+    profile = {k: v for k, v in rq.profile_values(s).items() if not k.startswith("_")}
+    if not profile.get("ha_dr"):
+        profile["ha_dr"] = "None (single instance)"
+    t = store.get_project(s)["tailoring"] or {}
+    tailoring = {"add": [x for x in t.get("add", []) if x.get("accepted")],
+                 "remove": [x for x in t.get("remove", []) if x.get("accepted")]}
+    # fit the task list to the kind of solution: leave out library work it has no use for, add work the library lacks
+    scope = _scope(s)
+    fit = scoping.plan(model, scope)
+    already = {x["task_id"] for x in tailoring["remove"]}
+    tailoring["remove"] += [x for x in fit["remove"] if x["task_id"] not in already]
+    tailoring["add"] += fit["add"]
+    ready = rq.readiness(s)
+    missing = [f for f in engine.REQUIRED_PROFILE if profile.get(f) in (None, "")]
+    if missing:
+        raise HTTPException(400, "Cannot estimate yet. Missing delivery parameter(s): " + ", ".join(rq.PROFILE_FIELDS[f]["label"] for f in missing)
+                            + ". Set them on the Estimate tab, answer their questions, or use Quick estimate to start from typical values.")
+    n_assume = sum(1 for a in store.list_assumptions(s) if a["origin"] in ("clarification", "closure") and a["status"] != "rejected")
+    stored = store.get_project(s)["profile"] or {}
+    typical = [f for f in engine.REQUIRED_PROFILE if (stored.get(f) or {}).get("source") == "derived"]
+    # unanswered questions and parameters still on typical values widen the range like assumptions do
+    result = engine.run_estimate(model, profile, tailoring, {"assumptions": n_assume + ready["open_client_questions"] + len(typical),
+                                                             "avg_confidence": ready["avg_confidence"]})
+    result["readiness_at_estimate"] = {k: ready[k] for k in ("ready", "avg_confidence", "project_confidence", "total", "by_status",
+                                                                     "open_client_questions", "open_questions_by_owner")}
+    if not ready["ready"]:
+        why = []
+        if not ready["total"]:
+            why.append("requirements have not been analysed")
+        if ready["blocking"]:
+            why.append(f"{len(ready['blocking'])} Must/Should requirement(s) not clarified")
+        if ready["untraced_requirements"]:
+            why.append(f"{len(ready['untraced_requirements'])} requirement(s) not found in the client material "
+                       f"({', '.join(r['ref'] for r in ready['untraced_requirements'])}): keep or delete them")
+        if ready["open_client_questions"]:
+            why.append(f"{ready['open_client_questions']} open question(s) still unanswered")
+        if ready["profile"]["missing"] or ready["profile"]["unconfirmed"]:
+            why.append(f"{len(ready['profile']['missing']) + len(ready['profile']['unconfirmed'])} delivery parameter(s) missing or unconfirmed")
+        result["warnings"].insert(0, "DRAFT: " + "; ".join(why or ["clarification incomplete"]) + ".")
+    if typical:
+        result["warnings"].insert(1 if not ready["ready"] else 0, f"{len(typical)} delivery parameter(s) use typical values, not this project's: "
+                                  + ", ".join(rq.PROFILE_FIELDS[f]["label"] for f in typical) + ". Confirm or change them and generate again.")
+    result["assumed_parameters"] = _assumed_parameters(s)
+    if _effort_only(model):   # no cost is shown, so notes about rate cards would only confuse
+        result["warnings"] = [w for w in result["warnings"] if "rate card" not in w]
+    if scope:
+        result["scope"] = {"solution_type": scope.get("solution_type"), "fitted": bool(scope.get("enabled", True)),
+                           "left_out": fit["left_out"], "added": fit["added"],
+                           "needs": [scoping.CAPABILITIES[k]["label"] for k, v in (scope.get("capabilities") or {}).items()
+                                     if v.get("needed") and k in scoping.CAPABILITIES]}
+    before = store.list_estimates(s)
+    if before:
+        pe = store.get_estimate(s, before[0]["id"])["result"]
+        result["previous"] = {"version": before[0]["version"], "total": pe["summary"]["total"], "low": pe["range"]["low"],
+                              "high": pe["range"]["high"], "weeks": pe["schedule"]["resolved_weeks"], "cost": pe["cost"]["total_cost"],
+                              "end_date": pe["schedule"]["end_date"]}
+    est = store.add_estimate(s, {"profile": profile, "tailoring": tailoring}, model, result)
+    store.update_project(s, status="estimated")
+    store.audit(s, "estimate.create", f"v{est['version']} total {result['summary']['total']}")
+    saved = _write_outputs(s, est)
+    out = _est_out(est)
+    out["files"] = saved
+    return out
+
+
+def _extras_for(s: store.Scope, e) -> Dict[str, Any]:
+    """Solution, design, sizing, bill of materials and the day-by-day plan that go into the files of an estimate."""
+    x = solution.extras(s)
+    try:
+        x["day_tasks"] = engine.day_tasks(e.get("model") or model_store.get_model(), e["result"])
+    except Exception:  # noqa: BLE001 - an old estimate must still export
+        log.exception("Could not build the day-by-day plan")
+        x["day_tasks"] = []
+    return x
+
+
+def _documents(s: store.Scope, e) -> Dict[str, bytes]:
+    """The two files of one estimate version: the workbook and the report."""
+    e = _with_ai(e)
+    extra = _extras_for(s, e)
+    p = store.get_project(s)
+    client, reqs = store.client_name(s), store.list_requirements(s)
+    asm, qs = store.list_assumptions(s), rq.ensure_question_priorities(s)
+    eo = _effort_only()
+    params = e["result"].get("assumed_parameters")
+    if params is None:
+        params = _assumed_parameters(s)
+    e["_labels"] = {f: spec["label"] for f, spec in rq.PROFILE_FIELDS.items()}
+    return {"xlsx": exports.estimate_workbook(client, p["name"], e, reqs, asm, qs, assumed_parameters=params, extra=extra, effort_only=eo),
+            "pdf": exports.estimate_pdf(client, p["name"], e, reqs, asm, qs, store.QUESTION_OWNERS, params, extra=extra, effort_only=eo)}
+
+
+def _write_outputs(s: store.Scope, e) -> Dict[str, Any]:
+    """Save the workbook and the report of this version in the project's output folder."""
+    folder = s.folder("output")
+    out = {"folder": str(folder), "saved": [], "problem": ""}
+    try:
+        for ext, data in _documents(s, e).items():
+            name = f"Estimate_v{e['version']}.{ext}"
+            (folder / name).write_bytes(data)
+            out["saved"].append(name)
+    except PermissionError:
+        out["problem"] = "A file of this version is open in another program, so it could not be replaced. Close it and recalculate."
+    except Exception as exc:  # noqa: BLE001 - the estimate itself is saved; a report problem must not lose it
+        log.exception("Could not write the output files")
+        out["problem"] = f"The output files could not be written: {exc}"
+    return out
+
+
+def _with_ai(e):
+    """Estimates made before the AI workstream existed get it on read, from the model they were made with."""
+    if "ai_workstream" not in e["result"]:
+        try:
+            e["result"]["ai_workstream"] = engine.ai_workstream(e["result"], e.get("model") or model_store.get_model())
+        except Exception:  # an old estimate must still open
+            e["result"]["ai_workstream"] = None
+    return e
+
+
+def _est_out(e):
+    e = _with_ai(e)
+    return {k: e[k] for k in ("id", "version", "status", "created_by", "created_at", "result", "inputs")}
+
+
+@app.get(P + "/estimates/{eid}")
+def get_estimate(eid: str, s: store.Scope = Depends(project_scope)):
+    return _est_out(store.get_estimate(s, eid))
+
+
+@app.post(P + "/estimates/{eid}/final")
+def mark_final(eid: str, s: store.Scope = Depends(editable_scope)):
+    """The architect declares this version the final estimate. Needs every question and parameter resolved."""
+    ready = rq.readiness(s)
+    if not ready["ready"]:
+        raise HTTPException(409, "This estimate still rests on open questions or unconfirmed values. Answer them, or accept the "
+                                 "assumptions as they are, then recalculate and mark that version as final.")
+    e = store.get_estimate(s, eid)
+    if e["version"] != store.list_estimates(s)[0]["version"]:
+        raise HTTPException(409, "Only the newest version can be marked as final.")
+    if (e["result"].get("readiness_at_estimate") or {}).get("ready") is False:
+        raise HTTPException(409, "This version was calculated before everything was resolved. Recalculate, then mark the new version as final.")
+    for other in store.list_estimates(s):   # one final estimate at a time
+        if other["status"] == "final" and other["id"] != eid:
+            store.update_estimate(s, other["id"], status="superseded")
+    store.update_estimate(s, eid, status="final", reviewed_at=store.now())
+    store.audit(s, "estimate.final", f"v{e['version']}")
+    return {"ok": True, "files": _write_outputs(s, store.get_estimate(s, eid))}
+
+
+@app.get(P + "/estimates/{eid}/report.pdf")
+def export_pdf(eid: str, s: store.Scope = Depends(project_scope)):
+    e = store.get_estimate(s, eid)
+    return Response(_documents(s, e)["pdf"], media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="Estimate_v{e["version"]}.pdf"'})
+
+
+@app.get(P + "/estimates/{eid}/export.xlsx")
+def export_xlsx(eid: str, detail: int = 0, s: store.Scope = Depends(project_scope), user=Depends(current_user)):
+    if detail and user["role"] != "ADMIN":
+        raise HTTPException(403, "The calculation detail export is for administrators")
+    e = _with_ai(store.get_estimate(s, eid))
+    p = store.get_project(s)
+    data = exports.estimate_workbook(store.client_name(s), p["name"], e, store.list_requirements(s),
+                                     store.list_assumptions(s), rq.ensure_question_priorities(s), detail=bool(detail),
+                                     effort_only=_effort_only(),
+                                     assumed_parameters=e["result"].get("assumed_parameters") or _assumed_parameters(s),
+                                     extra=_extras_for(s, e))
+    safe = "".join(ch for ch in p["name"] if ch.isalnum() or ch in " -_")[:60].strip() or "estimate"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe} v{e["version"]}.xlsx"'})
+
+
+@app.get(P + "/estimates/{eid}/day-tasks")
+def day_tasks(eid: str, s: store.Scope = Depends(project_scope)):
+    """The plan of one estimate day by day: who works on which task, and for how much of the day."""
+    e = store.get_estimate(s, eid)
+    return {"rows": engine.day_tasks(e.get("model") or model_store.get_model(), e["result"])}
+
+
+@app.post(P + "/solution/generate")
+def generate_solution(s: store.Scope = Depends(editable_scope)):
+    """Have the AI write the solution outline, the technical design and the bill of materials from the requirements.
+    As in the workbook, every Blocker question needs an answer first (the suggested default counts, once accepted)."""
+    blockers = rq.open_blockers(s)
+    if blockers:
+        ref = {r["id"]: r["ref"] for r in store.list_requirements(s)}
+        raise HTTPException(409, f"{len(blockers)} Blocker question(s) are still open ("
+                            + ", ".join(sorted({ref.get(q['requirement_id'], '') for q in blockers})[:8])
+                            + "). Answer them, or accept their assumptions, in step 2 before the solution is written.")
+    solution.generate(s)
+    files = None
+    newest = store.list_estimates(s)
+    if newest:   # the files of the newest version carry the solution too
+        files = _write_outputs(s, store.get_estimate(s, newest[0]["id"]))
+    return {"extras": solution.extras(s), "files": files}
+
+
+@app.put(P + "/sizing")
+def put_sizing(body: Dict[str, Any], s: store.Scope = Depends(editable_scope)):
+    """The architect sets sizing inputs. Sizing does not change effort, so the estimate is not recalculated."""
+    solution.save_sizing_inputs(s, body)
+    return {"extras": solution.extras(s)}
+
+
+@app.get(P + "/audit")
+def audit(s: store.Scope = Depends(project_scope)):
+    return store.list_audit(s)
+
+
+# --------------------------------------------------------------------------- admin
+def _llm_out(user) -> Dict[str, Any]:
+    return {"settings": llm.public_settings(), "status": llm.status(), "own": llm.has_own_settings(user["id"]),
+            "simulated_enabled": llm.simulated_enabled(), "real_configured": llm.real_configured()}
+
+
+@app.get("/api/llm")
+def get_llm(user=Depends(current_user)):
+    """The AI provider in force for the signed-in user: their own choice, or the shared default."""
+    return _llm_out(user)
+
+
+@app.put("/api/llm")
+def put_llm(body: Dict[str, Any], user=Depends(current_user)):
+    """Save the signed-in user's AI provider. An administrator can also save it as the shared default."""
+    shared = bool(body.pop("shared_default", False))
+    if shared and user["role"] != "ADMIN":
+        raise HTTPException(403, "Only an administrator can change the shared default")
+    llm.save_settings(body, user["id"])
+    if shared:
+        llm.save_settings(body)
+    return _llm_out(user)
+
+
+@app.delete("/api/llm")
+def delete_llm(user=Depends(current_user)):
+    """Forget the user's own provider and go back to the shared default."""
+    llm.clear_user_settings(user["id"])
+    llm.use_settings(None)
+    return _llm_out(user)
+
+
+@app.post("/api/llm/test")
+def test_llm(user=Depends(current_user)):
+    if not llm.real_configured() and llm.simulated_enabled():
+        return {"success": True, "message": "Simulated AI is on (sample projects only). No provider is configured."}
+    res = llm.test_connection()
+    res["steps"] = [{"step": "Connection", "ok": bool(res.get("success")),
+                     "detail": f"{res.get('model') or ''} answered in {res.get('latency_ms', 0)} ms" if res.get("success") else res.get("error") or res.get("message")}]
+    if not res.get("success"):
+        res["message"] = res["error"] = ("Not working: " + str(res.get("error") or res.get("message"))
+                                         + " This provider is saved for your account, so analysis will fail until you correct it"
+                                         + (" or go back to the shared default." if llm.has_own_settings(user["id"]) else "."))
+        return res
+    # Objective of this AI call: prove that the chosen model can return a correct structured (JSON) reply, which is what
+    # every other call depends on. A model that connects but cannot do this would fail at the first analysis.
+    t0 = time.time()
+    try:
+        out = llm.call_json("You are a connection check.", 'Return the JSON object {"ready": true, "sum": <the sum of 17 and 25>}.', 200, required=("ready", "sum"))
+        ok = out.get("ready") is True and str(out.get("sum")).strip() in ("42", "42.0")
+        detail = f"correct structured reply in {round((time.time() - t0) * 1000)} ms" if ok else f"unexpected reply: {json.dumps({k: v for k, v in out.items() if k != '_meta'})[:120]}"
+    except llm.LLMUnavailable as exc:
+        ok, detail = False, str(exc)
+    res["steps"].append({"step": "Structured reply (what analysis needs)", "ok": ok, "detail": detail})
+    if ok:
+        res["message"] = f"Working. {res.get('provider')} · {res.get('model')} connected and returned a correct structured reply. Ready for analysis."
+    else:
+        res["success"] = False
+        res["message"] = res["error"] = ("Connected, but the model did not return the structured reply the application needs: " + detail
+                                         + " Choose a different model or deployment.")
+    return res
+
+
+class SimIn(BaseModel):
+    enabled: bool
+
+
+@app.put("/api/admin/simulated-ai")
+def put_simulated(body: SimIn, user=Depends(require("ADMIN"))):
+    """Simulated AI for the sample projects, so the application can be tried without a provider key."""
+    llm.set_simulated(body.enabled)
+    return {"status": llm.status(), "simulated_enabled": llm.simulated_enabled()}
+
+
+@app.get("/api/admin/simulated-ai")
+def get_simulated(user=Depends(require("ADMIN"))):
+    return {"simulated_enabled": llm.simulated_enabled()}
+
+
+@app.get("/api/admin/model")
+def get_model(user=Depends(require("ADMIN"))):
+    return model_store.get_model()
+
+
+@app.put("/api/admin/model")
+def put_model(body: Dict[str, Any], user=Depends(require("ADMIN"))):
+    return model_store.save_model(body, user)
+
+
+@app.post("/api/admin/model/reset")
+def reset_model(user=Depends(require("ADMIN"))):
+    model_store.reset_model()
+    return model_store.get_model()
+
+
+# --------------------------------------------------------------------------- evaluation harness
+HARNESS_DIR = store.DATA_DIR / "harness"
+
+
+def _latest_evaluation() -> Dict[str, Any]:
+    import json
+    f = HARNESS_DIR / "latest.json"
+    if not f.exists():
+        return {"report": None}
+    report = json.loads(f.read_text(encoding="utf-8"))
+    report.pop("checks", None)  # the failed ones are listed separately; the full list stays in the file
+    return {"report": report}
+
+
+def _evaluation_runs() -> List[Dict[str, Any]]:
+    """Every stored evaluation run, newest first, without the per-check detail."""
+    import json
+    runs = []
+    for f in sorted((HARNESS_DIR / "history").glob("*.json"), reverse=True):
+        try:
+            r = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        runs.append({"id": f.stem, "run_at": r.get("run_at"), "label": r.get("label") or "", "mode": r.get("mode"),
+                     "ai_model": (r.get("ai") or {}).get("model") if r.get("mode") == "live AI" else "",
+                     "overall": r.get("overall"), "checks_passed": r.get("checks_passed"), "checks_total": r.get("checks_total"),
+                     "failed": len(r.get("failed") or []), "projects": [c.get("case") for c in r.get("cases") or []],
+                     "categories": [{"name": c["name"], "score": c["score"]} for c in r.get("categories") or []]})
+    return runs
+
+
+@app.get("/api/admin/evaluation")
+def get_evaluation(run: str = "", user=Depends(require("ADMIN"))):
+    """The newest run, or the one named by `run` (an id from the run history)."""
+    import json
+    runs = _evaluation_runs()
+    if run and not re.fullmatch(r"[0-9T-]{10,24}", run):
+        raise HTTPException(400, "Unknown run")
+    chosen = run or (runs[0]["id"] if runs else "")
+    f = HARNESS_DIR / "history" / f"{chosen}.json"
+    if not chosen or not f.exists():
+        return dict(_latest_evaluation(), runs=runs, viewing="")
+    report = json.loads(f.read_text(encoding="utf-8"))
+    report.pop("checks", None)
+    older = [r for r in runs if r["id"] < chosen and r["mode"] == report.get("mode")]
+    if older:   # compare like with like: a live run against the live run before it
+        report["previous"] = {k: older[0][k] for k in ("run_at", "label", "overall", "checks_passed", "checks_total", "mode")}
+    return {"report": report, "runs": runs, "viewing": chosen, "is_newest": bool(runs) and chosen == runs[0]["id"]}
+
+
+class EvalIn(BaseModel):
+    live: bool = False
+
+
+@app.post("/api/admin/evaluation/run")
+def run_evaluation(body: EvalIn, user=Depends(require("ADMIN"))):
+    """Runs the benchmark projects in a separate process and a throw-away data folder; real client data is not touched."""
+    import subprocess
+    import sys
+    if body.live and not llm.is_configured():
+        raise HTTPException(400, "Configure an AI provider first, or run with the simulated AI.")
+    root = Path(__file__).resolve().parent.parent
+    cmd = [sys.executable, str(root / "run_harness.py"), "--label", f"run from Admin by {user['username']}"] + (["--live"] if body.live else [])
+    env = dict(os.environ, ESTIMATOR_DATA_DIR=str(store.DATA_DIR), PYTHONIOENCODING="utf-8")
+    try:
+        done = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, timeout=1800, encoding="utf-8", errors="replace")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "The evaluation did not finish within 30 minutes.")
+    if done.returncode != 0:
+        raise HTTPException(500, "Evaluation failed: " + (done.stderr or done.stdout or "")[-600:])
+    return get_evaluation("", user)
+
+
+@app.get("/api/model/public")
+def model_public(user=Depends(current_user)):
+    m = model_store.get_model()
+    return {"tiers": m["tiers"], "model_version": m["model_version"], "threshold": m["config"]["confidence_threshold"]}
+
+
+# --------------------------------------------------------------------------- static
+@app.get("/health")
+def health():
+    return {"ok": True, "engine": engine.ENGINE_VERSION, "llm": llm.status()}
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.get("/")
+def index():
+    # stamp the script and stylesheet with their modification time, so a browser never runs an old copy after an update
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    for name in ("app.js", "styles.css"):
+        html = html.replace(f"/static/{name}", f"/static/{name}?v={int((STATIC / name).stat().st_mtime)}")
+    return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
