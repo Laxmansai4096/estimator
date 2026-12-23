@@ -294,6 +294,7 @@ function renderConsolidated(m) {
     </div>
     ${d.pending_usecases ? `<div class="banner warn"><b>${d.pending_usecases} selected use case(s) not yet estimated.</b> Only estimated selected use cases are included in the consolidated totals below.</div>` : ""}
     ${d.cost.mixed_currencies ? `<div class="banner warn"><b>Mixed currencies detected</b> across selected use cases. Review each use case's cost individually before quoting.</div>` : ""}
+    ${d.shared_dedup && d.shared_dedup.duplicated_shared_removed > 0 ? `<div class="banner info"><b>Shared-effort deduplication:</b> ${d.shared_dedup.shared_task_count} shared task(s) total <b>${fmt(d.shared_dedup.shared_effort_once)} PD</b> once (gross ${fmt(d.shared_dedup.shared_effort_gross)} PD across selected use cases). Deduplicated consolidated total: <b>${fmt(d.shared_dedup.deduplicated_total)} PD</b> (${fmt(d.shared_dedup.duplicated_shared_removed)} PD duplicate shared effort removed).</div>` : ""}
     <div class="kpis">
       ${kpi("Total effort (selected use cases)", `${fmt(sm.total)} PD`, `${fmt(d.effort_hours, 0)} hours · ${d.total_tasks} tasks`)}
       ${kpi("Combined timeline span", d.schedule.start_date ? `${d.schedule.start_date} → ${d.schedule.end_date}` : "—", `Sum of avg FTE: ${fmt(d.schedule.average_fte)}`)}
@@ -556,6 +557,14 @@ function subSummary(el) {
         : "The full standard task list is used (fitting is switched off)."} <a data-go-sub="parameters">Change</a></div>` : ""}
     ${(r.excluded_roles || []).length ? `<div class="banner warn"><b>Excluded role(s):</b> ${esc(r.excluded_roles.map((c) => ((S.st.roles || []).find((x) => x.code === c) || {}).title || c).join(", "))}. Tasks led by these roles are left out of this estimate. <a data-go-sub="parameters">Change</a></div>` : ""}
     ${(r.excluded_phases || []).length ? `<div class="banner warn"><b>Phase-focused estimate (${18 - r.excluded_phases.length} of 18 phases included).</b> Excluded phase(s): ${esc(r.excluded_phases.join(", "))}. <a data-go-sub="parameters">Change</a></div>` : ""}
+    ${r.classification ? `<div class="banner info"><b>Classification:</b> ${esc(r.classification.primary_domain)}${r.classification.solution_subtype ? ` · ${esc(r.classification.solution_subtype)}` : ""} · AI app required: <b>${r.classification.ai_application_required ? "Yes" : "No"}</b> <span class="hint">(${Math.round((r.classification.confidence || 0) * 100)}% confidence — ${esc(r.classification.reasoning || "")})</span></div>` : ""}
+    ${r.security_audit && (r.security_audit.security_controls || []).length ? `<div class="banner info"><b>Security controls detected:</b> ${esc(r.security_audit.security_controls.join(", "))} · Recommended posture: <b>${esc(r.security_audit.recommended_security_posture)}</b>${r.security_audit.security_review_required ? " · Security review required" : ""}</div>` : ""}
+    ${r.validation ? `<div class="card"><div class="card-head"><div><h3>Pre-export validation &amp; maturity</h3><div class="hint">${r.validation.can_approve ? "No critical blockers remain." : "Critical issue(s) block final approval until resolved."}</div></div>
+      <div class="row"><span class="badge ${r.validation.estimate_status === "Reviewed" ? "ok" : "warn"}">${esc(r.validation.estimate_status)}</span>
+      <span class="badge ${r.validation.validation_status === "Pass" ? "ok" : r.validation.validation_status === "Blocked" ? "bad" : "warn"}">${esc(r.validation.validation_status)} (${r.validation.critical_issues} critical · ${r.validation.high_issues} high)</span></div></div>
+      ${(r.validation.issues || []).length ? `<table class="small"><thead><tr><th>ID</th><th>Severity</th><th>Category</th><th>Issue</th><th>Recommendation</th></tr></thead><tbody>
+        ${r.validation.issues.map((i) => `<tr><td class="mono">${esc(i.issue_id)}</td><td><span class="badge ${i.severity === "CRITICAL" ? "bad" : i.severity === "HIGH" ? "warn" : ""}">${esc(i.severity)}</span></td><td>${esc(i.category)}</td><td>${esc(i.description)}</td><td class="muted">${esc(i.recommendation)}</td></tr>`).join("")}
+      </tbody></table>` : `<div class="small muted">All validation checks passed.</div>`}</div>` : ""}
     ${estimateView(e)}`;
   el.querySelectorAll("[data-go-sub]").forEach((a) => (a.onclick = () => goTab("estimate", a.dataset.goSub)));
 }
@@ -853,6 +862,7 @@ function tabPlan(el) {
       ${sch.phases.map((p) => `<div class="g-row"><span>${esc(p.phase)} ${esc(p.name)} <span class="muted">(${fmt(p.effort_days)} PD)</span></span>
         <div class="g-track"><div class="g-bar ${p.phase === "P18" ? "pm" : ""}" title="Week ${Math.floor(p.start_day / perWeek) + 1} to Week ${Math.max(1, Math.ceil(p.end_day / perWeek))}" style="left:${(p.start_day / total) * 100}%;width:${Math.max(0.6, ((p.end_day - p.start_day) / total) * 100)}%"></div></div></div>`).join("")}</div>
       ${sch.holidays_in_window.length ? `<p class="hint">Holidays skipped: ${sch.holidays_in_window.map((h) => esc(h.name)).join(" · ")}</p>` : ""}
+      ${sch.partial_calendar_week_note ? `<p class="hint"><b>Calendar reconciliation:</b> ${esc(sch.partial_calendar_week_note)}</p>` : ""}
       ${sch.weekend ? `<p class="hint">${esc(S.estimate.result.profile.geography)} calendar · no work on ${esc(sch.weekend.join(", ") || "no weekly rest day")} · leave and buffer ${fmt(sch.leave_and_buffer * 100)}% of working time${sch.leave_and_buffer_from === "project" ? "" : " (default)"}${sch.cover_days ? ` · ${fmt(sch.cover_days)} person-days of cover in the team size` : ""}</p>` : ""}
     </div>
     <div class="card"><div class="card-head"><h3>Resource loading (FTE per week)</h3>${sch.stretched ? `<span class="badge warn">Stretched: ${esc(sch.binding_constraints.join("; "))}</span>` : `<span class="badge ok">Feasible within caps</span>`}</div>

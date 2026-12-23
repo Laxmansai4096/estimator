@@ -129,3 +129,98 @@ def quantity(metrics: List[Dict[str, Any]], name: str) -> Optional[float]:
     """The value of the sizing metric a bill-of-materials line is sized by, or None when it has no sizing basis."""
     key = (name or "").strip().lower()
     return next((m["value"] for m in metrics if m["metric"].lower() == key), None)
+
+
+def compute_integration_sizing(inputs: Dict[str, Any], ha_multiplier: float = 1.0) -> List[Dict[str, Any]]:
+    """Enterprise Integration / Middleware Migration workload metrics (Section 12).
+    Produces integration-specific sizing — zero LLM tokens, zero vector DB metrics."""
+    days_per_month = ASSUMPTIONS["days_per_month"]
+    msg_day = float(inputs.get("messages_per_day") if inputs.get("messages_per_day") is not None else 0.0)
+    peak_mps = float(inputs.get("peak_msgs_per_sec") if inputs.get("peak_msgs_per_sec") is not None else (msg_day / (8 * 3600) * 3 if msg_day else 0.0))
+    avg_kb = float(inputs.get("avg_payload_kb") if inputs.get("avg_payload_kb") is not None else 0.0)
+    max_kb = float(inputs.get("max_payload_kb") if inputs.get("max_payload_kb") is not None else avg_kb)
+    wf_day = float(inputs.get("workflow_executions_per_day") if inputs.get("workflow_executions_per_day") is not None else msg_day)
+    connectors_per_wf = float(inputs.get("connector_calls_per_workflow") if inputs.get("connector_calls_per_workflow") is not None else 2.0)
+    retry_pct = float(inputs.get("retry_pct") if inputs.get("retry_pct") is not None else 0.05)
+    retention_mo = float(inputs.get("retention_months") if inputs.get("retention_months") is not None else 12.0)
+    nonprod = float(inputs.get("nonprod_factor") if inputs.get("nonprod_factor") is not None else 0.6)
+
+    msg_month = msg_day * days_per_month
+    wf_month = wf_day * days_per_month
+    connector_calls_month = wf_month * connectors_per_wf * (1.0 + retry_pct)
+    payload_gb_month = msg_month * avg_kb / 1e6
+    retention_gb = payload_gb_month * retention_mo
+    log_gb = msg_month * 4.0 * retention_mo / 1e6  # ~4 KB structured telemetry per message
+    total_storage_ha = (retention_gb + log_gb) * ha_multiplier
+    total_storage_all = total_storage_ha * (1.0 + nonprod)
+    rows = [
+        ("Integration Workload", "Messages per day", msg_day, "messages"),
+        ("Integration Workload", "Messages per month", msg_month, "messages"),
+        ("Integration Workload", "Peak messages per second", peak_mps, "msg/s"),
+        ("Integration Workload", "Average payload size", avg_kb, "KB"),
+        ("Integration Workload", "Maximum payload size", max_kb, "KB"),
+        ("Integration Workload", "Workflow executions per day", wf_day, "executions"),
+        ("Integration Workload", "Workflow executions per month", wf_month, "executions"),
+        ("Integration Workload", "Connector calls per month (incl. retries)", connector_calls_month, "calls"),
+        ("Integration Workload", "Retry overhead rate", retry_pct * 100.0, "%"),
+        ("Queue & Storage", "Monthly message payload volume", payload_gb_month, "GB"),
+        ("Queue & Storage", "Message retention storage", retention_gb, "GB"),
+        ("Queue & Storage", "Telemetry & audit logging volume", log_gb, "GB"),
+        ("Resilience", "HA/DR footprint multiplier", ha_multiplier, "x"),
+        ("Environments", "Total storage all environments", total_storage_all, "GB"),
+    ]
+    return [{"category": c, "metric": m, "value": round(float(x), 4), "unit": u} for c, m, x, u in rows]
+
+
+def compute_predictive_ml_sizing(inputs: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Predictive ML workload sizing metrics (Section 12)."""
+    rows = [
+        ("ML Workload", "Dataset size", float(inputs.get("dataset_gb") or 0.0), "GB"),
+        ("ML Workload", "Feature count", float(inputs.get("feature_count") or 0.0), "features"),
+        ("ML Workload", "Training runs per month", float(inputs.get("training_runs_per_month") or 0.0), "runs"),
+        ("ML Workload", "Model artifact size", float(inputs.get("model_artifact_mb") or 0.0), "MB"),
+        ("ML Workload", "Inference requests per day", float(inputs.get("requests_per_day") or 0.0), "inferences"),
+    ]
+    return [{"category": c, "metric": m, "value": round(float(x), 4), "unit": u} for c, m, x, u in rows]
+
+
+def compute_for_domain(
+    inputs: Dict[str, Any],
+    domain: str,
+    capabilities: Optional[Dict[str, Any]] = None,
+    ha_multiplier: float = 1.0,
+) -> Dict[str, Any]:
+    """Return ONLY sizing calculators justified by the project domain and active capabilities.
+    Never produces LLM token forecasts or vector DB metrics when LLM/RAG are disabled."""
+    from . import domain_model
+    active = domain_model.active_capability_set(capabilities) if capabilities is not None else None
+    has_llm = (domain in ("AI / GenAI", "Hybrid Solutions") and active is None) or bool(active and (active & {"llm", "retrieval", "agents", "conversation", "fine_tuning"}))
+    has_rag = (domain in ("AI / GenAI", "Hybrid Solutions") and active is None) or bool(active and "retrieval" in active)
+    has_ml = bool(active and "predictive_ml" in active) or domain == "Predictive Machine Learning"
+    has_int = domain in ("Enterprise Integration", "Hybrid Solutions") or bool(active and (active & {"integration", "middleware_migration", "workflow_orchestration"}))
+
+    sections: Dict[str, Any] = {}
+    metrics: List[Dict[str, Any]] = []
+    if has_llm:
+        genai_rows = compute(inputs, ha_multiplier=ha_multiplier)
+        if not has_rag:
+            genai_rows = [r for r in genai_rows if r["category"] != "Knowledge"]
+        sections["genai"] = genai_rows
+        metrics.extend(genai_rows)
+    if has_int:
+        int_rows = compute_integration_sizing(inputs, ha_multiplier=ha_multiplier)
+        sections["integration"] = int_rows
+        metrics.extend(int_rows)
+    if has_ml:
+        ml_rows = compute_predictive_ml_sizing(inputs)
+        sections["predictive_ml"] = ml_rows
+        metrics.extend(ml_rows)
+    return {
+        "domain": domain,
+        "genai_enabled": has_llm,
+        "rag_enabled": has_rag,
+        "integration_enabled": has_int,
+        "predictive_ml_enabled": has_ml,
+        "sections": sections,
+        "metrics": metrics,
+    }

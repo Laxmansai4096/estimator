@@ -166,14 +166,16 @@ Read the requirements and the client's material and state, only from what they s
        * Add a second use case only for a different outcome for a different purpose (for example "answer policy
          questions" and "draft the follow-up letter").
      Most projects have between 1 and 3. Name each in a few words.
-   - integrations: every other system the solution must connect to, to read or to write, including sign-in, mailboxes
-     and devices (name each system once).
-   - data_sources: places the solution's data or documents come from (name each once; a system may be both an integration
-     and a data source).
+   - integrations: ONLY distinct source-to-target integration interfaces or connection contracts (e.g. "Siebel to MECOMS").
+     Do NOT count technologies or platforms (e.g. BizTalk, Logic Apps, Service Bus, API Management, Azure Functions) as separate integrations.
+   - data_sources: ONLY distinct logical source systems or datasets.
+     Do NOT count technical artifacts (schemas, maps, orchestrations, adapters, sample code, configs) as data sources.
    - personas: distinct groups of people who use it.
-   - channels: distinct places users reach it (a web app, Teams, a mobile app, a phone line).
+   - channels: ONLY distinct end-user interaction surfaces (a web app, Teams, mobile app, phone line).
+     Do NOT count protocols or integration mechanisms (HTTP, SFTP, APIs, queues, messaging, files) as end-user channels.
    - languages: human languages it must work in.
-   List only what the material names. An empty list is a correct answer. Never invent a name."""
+   List only what the material names. An empty list is a correct answer. Never invent a name.
+   Do NOT treat "automation", "workflow", "document", "agent", or "forecasting" alone as requiring AI/GenAI or RAG."""
 
 
 def _corpus(s: store.Scope) -> str:

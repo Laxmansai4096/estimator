@@ -220,6 +220,25 @@ def estimate_workbook(client: str, project: str, est: Dict[str, Any], reqs, assu
            [[ref_of.get(q.get("requirement_id"), ""), q.get("category", ""), q["question"], q.get("why", ""), q.get("owner", ""), q.get("priority", ""),
              q.get("assumption_if_unknown", ""), q["status"], q["answer"]]
             for q in sorted(questions, key=lambda q: (q["status"] != "open", order.get(q.get("priority"), 9)))], [9, 16, 80, 50, 18, 10, 50, 10, 60])
+    excl_tasks = [t for t in (r.get("tasks") or []) if t.get("excluded")]
+    if excl_tasks:
+        _sheet(wb, "Excluded tasks", ["Task ID", "Phase", "Task", "Role", "Capability", "Exclusion reason", "Excluded by"],
+               [[t.get("task_id", ""), t.get("phase", ""), t.get("task", ""), t.get("primary_role", ""),
+                 t.get("capability", ""), t.get("exclusion_reason", ""), t.get("excluded_by", "")] for t in excl_tasks],
+               [10, 8, 52, 10, 20, 56, 12])
+    val = r.get("validation")
+    if isinstance(val, dict):
+        v_rows = [[
+            "SUMMARY", val.get("validation_status", ""), val.get("estimate_status", ""),
+            f"Critical: {val.get('critical_issues', 0)} | High: {val.get('high_issues', 0)} | Total: {val.get('total_issues', 0)}",
+            "Can approve" if val.get("can_approve") else "Approval blocked",
+            "Resolve critical issues before marking Approved." if not val.get("can_approve") else "Ready for review.",
+        ]]
+        for iss in val.get("issues") or []:
+            v_rows.append([iss.get("issue_id", ""), iss.get("severity", ""), iss.get("category", ""),
+                           iss.get("description", ""), iss.get("affected", ""), iss.get("recommendation", "")])
+        _sheet(wb, "Validation", ["Issue ID", "Severity", "Category", "Description", "Affected", "Recommendation"],
+               v_rows, [12, 12, 22, 62, 24, 52])
     if extra:
         _extra_sheets(wb, extra)
     buf = io.BytesIO()

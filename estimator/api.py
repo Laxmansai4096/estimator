@@ -290,6 +290,8 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
     sum_avg_fte = 0.0
     est_count = 0
     sel_count = 0
+    shared_first: Dict[str, float] = {}
+    shared_gross = 0.0
 
     for pinfo in projects_list:
         s = store.scope_for(user, client_id, pinfo["id"])
@@ -356,6 +358,15 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
                 if ph.get("end_date") and (not pe["end_date"] or ph["end_date"] > pe["end_date"]):
                     pe["end_date"] = ph["end_date"]
 
+            # Track PROJECT_SHARED tasks so duplicate shared effort is surfaced & deduplicated (Section 16)
+            for t in r.get("tasks", []):
+                if not t.get("excluded") and float(t.get("effort_days") or 0) > 0 and t.get("task_scope") == "PROJECT_SHARED":
+                    tid = str(t.get("task_id") or "")
+                    eff = float(t["effort_days"])
+                    shared_gross += eff
+                    if tid not in shared_first or eff > shared_first[tid]:
+                        shared_first[tid] = eff
+
         usecases.append({
             "project_id": pinfo["id"], "name": pinfo["name"], "status": est["status"],
             "selected": is_selected, "estimated": True, "version": est["version"], "estimate_id": est["id"],
@@ -406,6 +417,13 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
             "average_fte": round(sum_avg_fte, 2),
         },
         "usecases": usecases, "roles": roles_out, "phases": phases_out,
+        "shared_dedup": {
+            "shared_task_count": len(shared_first),
+            "shared_effort_once": engine.xround(sum(shared_first.values()), 1),
+            "shared_effort_gross": engine.xround(shared_gross, 1),
+            "duplicated_shared_removed": engine.xround(max(0.0, shared_gross - sum(shared_first.values())), 1),
+            "deduplicated_total": engine.xround(max(0.0, sum_tot - max(0.0, shared_gross - sum(shared_first.values()))), 1),
+        },
     }
 
 
@@ -931,12 +949,28 @@ def patch_profile(body: Dict[str, Any], s: store.Scope = Depends(editable_scope)
     for field, value in body.items():
         if field not in rq.PROFILE_FIELDS:
             raise HTTPException(400, f"Unknown field {field}")
+        cur_entry = (store.get_project(s)["profile"] or {}).get(field) or {}
+        prev_val = cur_entry.get("value") if isinstance(cur_entry, dict) else None
+        hist = list(cur_entry.get("history") or []) if isinstance(cur_entry, dict) else []
         if value in (None, ""):
             prof = store.get_project(s)["profile"]
             prof.pop(field, None)
             store.update_project(s, profile_json=prof)
         elif not rq.set_profile_value(s, field, value, "architect", "Set by architect"):
             raise HTTPException(400, f"Invalid value for {rq.PROFILE_FIELDS[field]['label']}: {value}")
+        else:
+            prof = store.get_project(s)["profile"] or {}
+            entry = prof.get(field)
+            if isinstance(entry, dict):
+                if prev_val not in (None, "") and str(prev_val) != str(entry.get("value")):
+                    hist.append({"value": prev_val, "source": cur_entry.get("source", ""), "superseded_at": store.now()})
+                    entry["previous_value"] = prev_val
+                if hist:
+                    entry["history"] = hist[-20:]
+                entry["status"] = "Assumed"
+                entry["source_label"] = "User Override"
+                entry["confirmed"] = False
+                store.update_project(s, profile_json=prof)
     reqs = [r for r in store.list_requirements(s) if r["kind"] == "profile"]
     if reqs:
         st = rq.profile_status(s)
@@ -1180,7 +1214,13 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
     profile = {k: v for k, v in rq.profile_values(s).items() if not k.startswith("_")}
     if not profile.get("ha_dr"):
         profile["ha_dr"] = "None (single instance)"
-    t = store.get_project(s)["tailoring"] or {}
+    from . import domain_model
+    proj_obj = store.get_project(s)
+    corpus_text = (proj_obj.get("intake_text") or "") + "\n" + "\n".join(d["text"] for d in store.list_documents(s))
+    classification = domain_model.classify_solution(corpus_text) if corpus_text.strip() else None
+    sec_audit = domain_model.extract_security_controls(corpus_text) if corpus_text.strip() else None
+    crit_q = sum(1 for q in rq.ensure_question_priorities(s) if q.get("status") == "open" and q.get("priority") == "Blocker")
+    t = proj_obj["tailoring"] or {}
     excluded_roles = _excluded_roles(s, model)
     excluded_phases = _excluded_phases(s, model)
     custom_role_codes = [r["code"] for r in _custom_roles(s)]
@@ -1188,7 +1228,10 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
                  "remove": [x for x in t.get("remove", []) if x.get("accepted")],
                  "excluded_roles": excluded_roles,
                  "excluded_phases": excluded_phases,
-                 "custom_role_codes": custom_role_codes}
+                 "custom_role_codes": custom_role_codes,
+                 "classification": classification,
+                 "security_audit": sec_audit,
+                 "unresolved_critical_questions": crit_q}
     # fit the task list to the kind of solution: leave out library work it has no use for, add work the library lacks
     scope = _scope(s)
     fit = scoping.plan(model, scope)
@@ -1245,6 +1288,8 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
         result["previous"] = {"version": before[0]["version"], "total": pe["summary"]["total"], "low": pe["range"]["low"],
                               "high": pe["range"]["high"], "weeks": pe["schedule"]["resolved_weeks"], "cost": pe["cost"]["total_cost"],
                               "end_date": pe["schedule"]["end_date"]}
+    result["classification"] = classification
+    result["security_audit"] = sec_audit
     est = store.add_estimate(s, {"profile": profile, "tailoring": tailoring}, model, result)
     store.update_project(s, status="estimated")
     store.audit(s, "estimate.create", f"v{est['version']} total {result['summary']['total']}")

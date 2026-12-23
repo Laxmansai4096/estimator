@@ -108,10 +108,12 @@ def validate_profile(model: Dict[str, Any], p: Dict[str, Any]) -> List[str]:
 
 # --------------------------------------------------------------------------- effort
 def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
+    from . import domain_model
     tailoring = tailoring or {}
     removed = {r["task_id"]: r.get("reason", "") for r in tailoring.get("remove", [])}
     excluded_roles = {r for r in (tailoring.get("excluded_roles") or []) if r in model["roles"]}
     excluded_phases = {ph for ph in (tailoring.get("excluded_phases") or []) if ph in model["phases"]}
+    capabilities = tailoring.get("capabilities")  # None preserves legacy parity behavior
     cplx = model["complexity"][p["complexity"]]
     comp = model["compliance"][p["compliance"]]
     sec = model["security"][p["security"]]
@@ -129,19 +131,31 @@ def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
         sf = scale_factor(model, driver, qty)
         um = sec if t.get("uplift") == "SEC" else comp if t.get("uplift") == "COMP" else 1.0
         role = t["primary_role"]
+        tid = t.get("task_id") or ""
         role_excluded = role in excluded_roles
         phase_excluded = t["phase"] in excluded_phases
-        excluded = t.get("task_id") in removed or role_excluded or phase_excluded
-        if t.get("task_id") in removed:
-            excl_reason = removed.get(t.get("task_id"), "")
+        ai_allowed, ai_reason, ai_cap = domain_model.gate_ai_task(tid, capabilities)
+        excluded = tid in removed or role_excluded or phase_excluded or not ai_allowed
+        excluded_by = ""
+        if tid in removed:
+            excl_reason = removed.get(tid, "")
+            excluded_by = "automatic" if excl_reason.startswith(("Not needed:", "Excluded automatically:")) else "user"
+        elif not ai_allowed:
+            excl_reason = ai_reason
+            excluded_by = "automatic"
         elif phase_excluded:
             ph_name = model["phases"].get(t["phase"], {}).get("name", t["phase"])
             excl_reason = f"Phase excluded: {t['phase']} {ph_name}"
+            excluded_by = "user"
         elif role_excluded:
             role_title = model["roles"].get(role, {}).get("title", role)
             excl_reason = f"Role excluded: {role_title}"
+            excluded_by = "user"
         else:
             excl_reason = ""
+        task_scope = t.get("task_scope") or ("PROJECT_SHARED" if tid in domain_model.SHARED_TASK_IDS else "USE_CASE_SPECIFIC")
+        cap = t.get("capability") or (ai_cap if tid in domain_model.AI_TASK_GATES else "")
+        incl_reason = "" if excluded else (t.get("inclusion_reason") or ai_reason or ("Standard library task" if t["source"] == "Library" else t.get("rationale", "")))
         effort = 0.0 if excluded else xround(float(t["base_days"]) * pf * sf * um * cplx, 2)
         rows.append({
             "task_id": t.get("task_id"), "phase": t["phase"], "phase_name": model["phases"][t["phase"]]["name"],
@@ -151,7 +165,9 @@ def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
             "applies_to": "AI" if t["source"] != "Library" and _ai_shaped(t) else t.get("applies_to", "BOTH"),
             "base_days": float(t["base_days"]), "phase_factor": round(pf, 4), "scale_factor": round(sf, 4),
             "uplift_mult": um, "complexity_mult": cplx, "effort_days": effort, "source": t["source"],
-            "excluded": excluded, "exclusion_reason": excl_reason,
+            "excluded": excluded, "exclusion_reason": excl_reason, "excluded_by": excluded_by,
+            "inclusion_reason": incl_reason, "capability": cap, "task_scope": task_scope,
+            "dependencies": t.get("dependencies", []),
             "rationale": t.get("rationale", ""), "requirement_refs": t.get("requirement_refs", []),
         })
     return rows
@@ -336,10 +352,23 @@ def build_schedule(model, p, tasks, summary, extra_roles=None) -> Dict[str, Any]
                         "weekly_fte": [round(v, 2) for v in role_weeks[role]],
                         "peak_fte": round(peak[role], 2),
                         "flag": "OK" if peak[role] <= cfg["max_fte_per_role"] + 1e-9 else "OVER CAP"})
+    elapsed_cal = (days[-1] - days[0]).days + 1 if days else 0
+    partial_weeks = [i + 1 for i, w in enumerate(weeks) if len(w["idx"]) < per_week]
+    partial_note = (
+        f"Calendar shows {len(weeks)} week bucket(s) for {n_days} working days ({round(n_days / per_week, 1)} working-week equivalents) "
+        f"because week(s) {', '.join(str(x) for x in partial_weeks)} are partial (start date or holiday offset)."
+        if partial_weeks else ""
+    )
+    eff_based_fte = round(summary["total"] / avail / n_days, 2) if n_days else 0.0
     return {
         "reference_working_days": ref_days, "resolved_working_days": n_days,
         "reference_weeks": float(p["duration_weeks"]),
         "resolved_weeks": round(n_days / per_week, 1),
+        "working_week_equivalents": round(n_days / per_week, 1),
+        "elapsed_calendar_days": elapsed_cal,
+        "calendar_week_buckets": len(weeks),
+        "partial_weeks": partial_weeks,
+        "partial_calendar_week_note": partial_note,
         "stretched": n_days > ref_days, "binding_constraints": binding,
         "start_date": days[0].isoformat(), "end_date": days[-1].isoformat(),
         "holidays_in_window": skipped, "calendar_years_missing_holidays": missing,
@@ -353,7 +382,8 @@ def build_schedule(model, p, tasks, summary, extra_roles=None) -> Dict[str, Any]
         "weekend": [WEEKDAYS[i] for i in weekend_days(model, p["geography"])],
         "working_days_per_week": per_week,
         "elapsed_days_at_1fte": xround(summary["total"] / avail, 0),
-        "average_fte": round(summary["total"] / avail / n_days, 2),
+        "effort_based_fte": eff_based_fte,
+        "average_fte": eff_based_fte,
     }
 
 
@@ -663,4 +693,13 @@ def run_estimate(model, profile, tailoring=None, uncertainty=None) -> Dict[str, 
     }
     result["ai_workstream"] = ai_workstream(result, model)
     result["non_ai_workstream"] = non_ai_workstream(result, model)
+    from . import validation as _val
+    result["validation"] = _val.validate_estimate(
+        result,
+        classification=(tailoring or {}).get("classification"),
+        capabilities=(tailoring or {}).get("capabilities"),
+        security_audit=(tailoring or {}).get("security_audit"),
+        unresolved_critical_questions=int((tailoring or {}).get("unresolved_critical_questions") or 0),
+        parameter_conflicts=(tailoring or {}).get("parameter_conflicts"),
+    )
     return result

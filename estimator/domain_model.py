@@ -1,0 +1,441 @@
+"""Hierarchical solution classification, capability registry, domain-specific roles/phases,
+and task applicability rules for enterprise project estimation.
+
+Design principles:
+- Deterministic and evidence-based: keywords like "automation", "agent", "document",
+  "forecasting", or "workflow" never blindly trigger AI / GenAI tasks.
+- General AI tasks in the reference library (e.g. T017, T027, T042, T064, T066, T069,
+  T074, T079) are explicitly gated by required capabilities so non-AI projects such as
+  BizTalk-to-Azure middleware migrations never inherit inappropriate AI work.
+- Backward-compatible: existing phase codes (P01-P18) and the 98-task reference library
+  are preserved intact.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+# --------------------------------------------------------------------------- domains & subtypes
+DOMAINS = [
+    "AI / GenAI",
+    "Predictive Machine Learning",
+    "Enterprise Integration",
+    "Application Modernization",
+    "Cloud Migration",
+    "Data Engineering",
+    "Generic Software Development",
+    "Hybrid Solutions",
+]
+
+SUBTYPES: Dict[str, List[str]] = {
+    "AI / GenAI": [
+        "RAG", "Conversational AI", "Agentic AI", "Document Intelligence",
+        "LLM Application", "Fine-tuning", "Computer Vision", "Speech AI",
+    ],
+    "Enterprise Integration": [
+        "Middleware Migration", "Legacy Integration Modernization", "API Integration",
+        "Event-Driven Integration", "Workflow Automation", "Enterprise Application Integration",
+    ],
+    "Cloud Migration": [
+        "Infrastructure Migration", "Application Migration", "Cloud-Native Modernization",
+        "Platform Modernization",
+    ],
+    "Predictive Machine Learning": ["Forecasting", "Classification / Scoring", "Anomaly Detection", "Recommendation"],
+    "Application Modernization": ["Re-platforming", "Re-architecting", "Portal Modernization"],
+    "Data Engineering": ["Data Pipeline / ETL", "Lakehouse / Warehouse", "Master Data Management"],
+    "Generic Software Development": ["Web / API Application", "Custom Enterprise Software"],
+    "Hybrid Solutions": ["AI + Enterprise Integration", "AI + Custom Software"],
+}
+
+# Capability lifecycle states (Section 5)
+CAPABILITY_STATES = ("CONFIRMED", "DERIVED", "PROPOSED", "EXCLUDED", "UNKNOWN")
+
+# Strict entity categories to avoid counting technologies/artifacts/protocols as scale drivers (Section 9)
+ENTITY_CATEGORIES = (
+    "business_use_cases",
+    "functional_capabilities",
+    "technical_capabilities",
+    "integration_interfaces",
+    "source_systems",
+    "target_systems",
+    "technologies",
+    "protocols",
+    "technical_artifacts",
+    "user_personas",
+    "end_user_channels",
+    "environments",
+    "architecture_components",
+)
+
+# --------------------------------------------------------------------------- domain-specific roles (Section 14)
+DOMAIN_ROLES: Dict[str, Dict[str, Any]] = {
+    "AIA": {"title": "Azure Integration Architect", "domain": "Enterprise Integration",
+            "responsibilities": "Integration target architecture, AIS component selection, pattern governance, NFRs"},
+    "BMS": {"title": "BizTalk Migration Specialist", "domain": "Enterprise Integration",
+            "responsibilities": "BizTalk estate inventory, orchestrations, maps/schemas, adapters, dependency analysis"},
+    "LAE": {"title": "Logic Apps Engineer", "domain": "Enterprise Integration",
+            "responsibilities": "Logic Apps Standard workflows, connectors, routing, error handling, idempotency"},
+    "IND": {"title": "Integration Developer", "domain": "Enterprise Integration",
+            "responsibilities": "APIs, Service Bus, APIM, Azure Functions, transformations, custom adapters"},
+    "IQA": {"title": "Integration QA Engineer", "domain": "Enterprise Integration",
+            "responsibilities": "Contract testing, transformation & business-rule parity, message reconciliation, resilience"},
+    "APE": {"title": "Azure Platform Engineer", "domain": "Enterprise Integration",
+            "responsibilities": "Landing zone, networking, managed identities, RBAC, monitoring, CI/CD, operational readiness"},
+}
+
+# Domain-specific phase display labels (keeps P01-P18 IDs intact for backward compatibility, Section 15)
+INTEGRATION_PHASE_LABELS: Dict[str, str] = {
+    "P01": "Discovery & Mobilisation",
+    "P02": "Requirements & Pilot Scope",
+    "P03": "BizTalk Estate Assessment",
+    "P04": "Target Integration Architecture",
+    "P05": "Azure Platform & Landing Zone Setup",
+    "P06": "Schema, Map & Data Conversion",
+    "P07": "Message Routing & Transformation",
+    "P08": "Migration Pattern Design & Core Build",
+    "P09": "Reusable Pattern Extensions",
+    "P10": "Logic Apps, API & Integration Build",
+    "P11": "Functional Parity & Contract Testing",
+    "P12": "Security, Identity & NFR Validation",
+    "P13": "CI/CD & Environment Automation",
+    "P14": "Integration Health & Observability",
+    "P15": "End-to-End, Performance & UAT Testing",
+    "P16": "Pilot Deployment, Cutover & Rollback",
+    "P17": "Operational Readiness & Handover",
+    "P18": "Governance & Programme Management",
+}
+
+
+def phase_label_for_domain(phase_code: str, default_name: str, domain: str) -> str:
+    if domain == "Enterprise Integration" and phase_code in INTEGRATION_PHASE_LABELS:
+        return INTEGRATION_PHASE_LABELS[phase_code]
+    return default_name
+
+
+# --------------------------------------------------------------------------- AI task applicability gates (Section 6)
+# Tasks in the 98-task reference library that require at least one active AI/ML/LLM capability.
+# Explicitly includes the 8 tasks flagged in the Eneco V9 audit (T017, T027, T042, T064, T066, T069, T074, T079).
+AI_TASK_GATES: Dict[str, Dict[str, Any]] = {
+    "T017": {"name": "Ground-truth / golden dataset construction", "domain": "AI",
+             "required_capabilities": ["llm", "retrieval", "predictive_ml", "computer_vision", "speech", "documents"]},
+    "T027": {"name": "AI platform / model endpoint provisioning", "domain": "AI",
+             "required_capabilities": ["llm", "retrieval", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
+    "T042": {"name": "AI model selection and benchmarking", "domain": "AI",
+             "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
+    "T064": {"name": "Responsible AI impact assessment", "domain": "AI",
+             "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "agents", "fine_tuning"]},
+    "T066": {"name": "Bias, fairness and representational-harm testing", "domain": "AI",
+             "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "agents"]},
+    "T069": {"name": "Model card and transparency note preparation", "domain": "AI",
+             "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
+    "T074": {"name": "Model / prompt registry and versioning", "domain": "AI",
+             "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
+    "T079": {"name": "Model quality and drift monitoring", "domain": "AI",
+             "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
+}
+
+# Tasks that are clearly project-shared across multi-use-case programmes (Section 16)
+SHARED_TASK_IDS = {
+    "T001", "T002", "T003", "T023", "T024", "T025", "T026", "T027",
+    "T070", "T071", "T072", "T073", "T074", "T077", "T078", "T079",
+}
+
+# --------------------------------------------------------------------------- Enterprise Integration task library (Section 7)
+# Candidate tasks for Middleware Migration / Enterprise Integration projects.
+# Selected based on confirmed capabilities & scope — NEVER dumped automatically.
+ENTERPRISE_INTEGRATION_TASKS: List[Dict[str, Any]] = [
+    # Discovery
+    {"task_id": "EI-001", "phase": "P03", "task": "BizTalk application, orchestration, schema and map inventory",
+     "domain": "Enterprise Integration", "primary_role": "BMS", "support_roles": ["AIA"],
+     "base_days": 5.0, "scale_driver": "DATASOURCES", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["middleware_migration"],
+     "dependencies": [], "deliverables": "Inventory workbook of applications, orchestrations, schemas, maps, adapters"},
+    {"task_id": "EI-002", "phase": "P03", "task": "Dependency, endpoint, adapter and custom-code assessment",
+     "domain": "Enterprise Integration", "primary_role": "BMS", "support_roles": ["AIA", "IND"],
+     "base_days": 4.0, "scale_driver": "INTEGRATIONS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["middleware_migration"],
+     "dependencies": ["EI-001"], "deliverables": "Dependency graph and custom-code complexity report"},
+    {"task_id": "EI-003", "phase": "P03", "task": "Runtime configuration, message volume and business-rule extraction",
+     "domain": "Enterprise Integration", "primary_role": "BMS", "support_roles": ["BA"],
+     "base_days": 3.0, "scale_driver": "INTEGRATIONS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["middleware_migration"],
+     "dependencies": ["EI-001"], "deliverables": "Volume profile and extracted business rules register"},
+    # Architecture
+    {"task_id": "EI-010", "phase": "P04", "task": "Source-to-target architecture mapping (Azure Integration Services)",
+     "domain": "Enterprise Integration", "primary_role": "AIA", "support_roles": ["BMS", "APE"],
+     "base_days": 4.0, "scale_driver": "COMPONENTS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["integration"],
+     "dependencies": ["EI-002"], "deliverables": "Target AIS architecture decision record"},
+    {"task_id": "EI-011", "phase": "P04", "task": "Logic Apps Standard, routing, error-handling, retry and idempotency design",
+     "domain": "Enterprise Integration", "primary_role": "AIA", "support_roles": ["LAE"],
+     "base_days": 4.0, "scale_driver": "INTEGRATIONS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["workflow_orchestration"],
+     "dependencies": ["EI-010"], "deliverables": "Reusable routing, retry and dead-letter design spec"},
+    {"task_id": "EI-012", "phase": "P04", "task": "Reusable migration-pattern taxonomy and design",
+     "domain": "Enterprise Integration", "primary_role": "AIA", "support_roles": ["BMS", "LAE"],
+     "base_days": 4.0, "scale_driver": "NONE", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["middleware_migration"],
+     "dependencies": ["EI-010"], "deliverables": "Pattern catalogue and reference templates"},
+    # Implementation
+    {"task_id": "EI-020", "phase": "P06", "task": "Schema and map transformation conversion",
+     "domain": "Enterprise Integration", "primary_role": "IND", "support_roles": ["BMS"],
+     "base_days": 5.0, "scale_driver": "INTEGRATIONS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PER_INTEGRATION", "required_capabilities": ["middleware_migration"],
+     "dependencies": ["EI-011"], "deliverables": "Converted XSD/JSON schemas and XSLT/Liquid maps"},
+    {"task_id": "EI-021", "phase": "P10", "task": "Logic Apps Standard workflow and orchestration conversion",
+     "domain": "Enterprise Integration", "primary_role": "LAE", "support_roles": ["IND"],
+     "base_days": 6.0, "scale_driver": "INTEGRATIONS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PER_INTEGRATION", "required_capabilities": ["workflow_orchestration"],
+     "dependencies": ["EI-012", "EI-020"], "deliverables": "Deployed Logic Apps Standard workflows"},
+    {"task_id": "EI-022", "phase": "P10", "task": "Adapter replacement, exception handling and Service Bus / APIM wiring",
+     "domain": "Enterprise Integration", "primary_role": "IND", "support_roles": ["LAE", "APE"],
+     "base_days": 5.0, "scale_driver": "INTEGRATIONS", "uplift": "SEC", "applies_to": "BOTH",
+     "task_scope": "PER_INTEGRATION", "required_capabilities": ["integration"],
+     "dependencies": ["EI-011"], "deliverables": "Configured connectors, Service Bus topics/queues, APIM policies"},
+    {"task_id": "EI-023", "phase": "P08", "task": "Reusable migration-pattern implementation (reference pilot)",
+     "domain": "Enterprise Integration", "primary_role": "LAE", "support_roles": ["AIA"],
+     "base_days": 5.0, "scale_driver": "NONE", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["middleware_migration"],
+     "dependencies": ["EI-012"], "deliverables": "Reference pattern templates verified on pilot flow"},
+    # Testing (replaces inappropriate AI evaluation / golden set tasks!)
+    {"task_id": "EI-030", "phase": "P11", "task": "Source-to-target test fixtures and contract testing",
+     "domain": "Enterprise Integration", "primary_role": "IQA", "support_roles": ["BMS"],
+     "base_days": 3.0, "scale_driver": "INTEGRATIONS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PER_INTEGRATION", "required_capabilities": ["integration"],
+     "dependencies": ["EI-020"], "deliverables": "Contract test suite and expected-output fixtures"},
+    {"task_id": "EI-031", "phase": "P11", "task": "Transformation parity, business-rule parity and message reconciliation testing",
+     "domain": "Enterprise Integration", "primary_role": "IQA", "support_roles": ["LAE", "BMS"],
+     "base_days": 5.0, "scale_driver": "INTEGRATIONS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PER_INTEGRATION", "required_capabilities": ["middleware_migration"],
+     "dependencies": ["EI-021", "EI-030"], "deliverables": "Parity comparison report and reconciliation sign-off"},
+    {"task_id": "EI-032", "phase": "P15", "task": "End-to-end integration, resilience and pilot evidence-gate validation",
+     "domain": "Enterprise Integration", "primary_role": "IQA", "support_roles": ["AIA", "APE"],
+     "base_days": 4.0, "scale_driver": "INTEGRATIONS", "uplift": "SEC", "applies_to": "BOTH",
+     "task_scope": "USE_CASE_SPECIFIC", "required_capabilities": ["integration"],
+     "dependencies": ["EI-031"], "deliverables": "Pilot evidence-gate sign-off pack"},
+    # Security, Monitoring & Deployment
+    {"task_id": "EI-040", "phase": "P12", "task": "Managed identity, RBAC, secrets management and security validation",
+     "domain": "Enterprise Integration", "primary_role": "SEC", "support_roles": ["APE"],
+     "base_days": 3.0, "scale_driver": "ENVS", "uplift": "SEC", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["integration"],
+     "dependencies": ["EI-010"], "deliverables": "Identity, RBAC and Key Vault security evidence"},
+    {"task_id": "EI-041", "phase": "P14", "task": "Integration health, message-failure and throughput monitoring",
+     "domain": "Enterprise Integration", "primary_role": "APE", "support_roles": ["IND"],
+     "base_days": 3.0, "scale_driver": "ENVS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["integration"],
+     "dependencies": ["EI-021"], "deliverables": "App Insights dashboards, alerts and dead-letter monitoring"},
+    {"task_id": "EI-042", "phase": "P16", "task": "Pilot rollout, cutover/rollback plan, wave planning and operational readiness",
+     "domain": "Enterprise Integration", "primary_role": "APE", "support_roles": ["AIA", "BMS", "PM"],
+     "base_days": 4.0, "scale_driver": "ENVS", "uplift": "NONE", "applies_to": "BOTH",
+     "task_scope": "PROJECT_SHARED", "required_capabilities": ["middleware_migration"],
+     "dependencies": ["EI-032", "EI-040", "EI-041"], "deliverables": "Runbook, rollback plan and migration-wave roadmap"},
+]
+
+# --------------------------------------------------------------------------- Security control extraction (Section 21)
+SECURITY_CONTROL_PATTERNS: Dict[str, str] = {
+    "Managed Identity": r"managed identit",
+    "RBAC": r"\brbac\b|role[- ]based access",
+    "Secrets Management": r"key vault|secrets? management|secret rotation|vault",
+    "Network Controls": r"vnet|private endpoint|firewall|network isolat|nsg|air[- ]gapped",
+    "Encryption": r"encrypt|tls|cmk|byok|kms",
+    "Audit Logging": r"audit log|siem|audit trail",
+    "Data Residency": r"data residency|stay in|sovereign|region[- ]lock",
+    "SSO / Federation": r"single sign[- ]on|\bsso\b|entra id|saml|oidc|oauth",
+    "Security Review": r"security review|pen(?:etration)? test|vapt|security approval",
+}
+
+
+def extract_security_controls(text: str) -> Dict[str, Any]:
+    low = (text or "").lower()
+    controls = [name for name, pat in SECURITY_CONTROL_PATTERNS.items() if re.search(pat, low)]
+    review_req = len(controls) >= 2 or bool(re.search(r"security review|approval|pen(?:etration)? test|audit", low))
+    recommended_security = "Restricted / Air-gapped" if re.search(r"air[- ]gapped|restricted", low) else (
+        "Enhanced" if controls else "Standard"
+    )
+    return {
+        "security_controls": controls,
+        "security_review_required": review_req,
+        "recommended_security_posture": recommended_security,
+        "compliance_status": "Requires Confirmation" if re.search(r"gdpr|hipaa|pci|sox|iso|regulat|privacy", low) else "Not Specified",
+    }
+
+
+# --------------------------------------------------------------------------- Evidence-based classification (Section 4)
+def classify_solution(text: str, user_override: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Classify a project into a hierarchical solution domain and subtype WITHOUT falling for
+    generic keyword traps ("automation", "agent", "document", "forecasting", "workflow")."""
+    if user_override and user_override.get("primary_domain") in DOMAINS:
+        return {
+            "primary_domain": user_override["primary_domain"],
+            "secondary_domains": user_override.get("secondary_domains") or [],
+            "solution_subtype": user_override.get("solution_subtype") or "",
+            "ai_application_required": user_override.get("ai_application_required", user_override["primary_domain"] in ("AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions")),
+            "confidence": 1.0,
+            "reasoning": "Explicitly overridden by architect.",
+            "user_override": True,
+            "evidence_signals": user_override.get("evidence_signals") or [],
+        }
+
+    low = (text or "").lower()
+    signals: List[str] = []
+
+    # Strong Enterprise Integration / Middleware Migration signals
+    has_biztalk = bool(re.search(r"\bbiztalk\b|\bmulesoft\b|\btibco\b|\bwebmethods\b|\bmiddleware\b|\besb\b", low))
+    has_ais = bool(re.search(r"logic apps?\b|azure integration services|\bservice bus\b|\bapi management\b|\bapim\b", low))
+    has_migration = bool(re.search(r"\bmigrat(e|ion|ing)\b|\bmoderniz(e|ation)\b|\bparity test|\borchestration\b|\bxslt\b|\bschemas?\b|\badapters?\b", low))
+    has_api_int = bool(re.search(r"\bapi integration\b|\benterprise integration\b|\bmessage routing\b|\bevent[- ]driven\b", low))
+
+    # Explicit GenAI / AI signals (STRICT — excludes bare "automation", "workflow", "document", "forecasting")
+    has_rag = bool(re.search(r"\brag\b|retrieval[- ]augmented|vector (db|store|database|search)|semantic search|embeddings?", low))
+    has_llm_app = bool(re.search(r"\bllm\b|\bgpt[- ]?\d|\bgemini\b|\bclaude\b|\bgenai\b|\bgen ai\b|generative ai|\bchatbot\b|\bcopilot\b|prompt engineering|large language model", low))
+    has_cv = bool(re.search(r"computer vision|object detection|image (classif|recogn|detect|segment)|visual inspection|defect detection", low))
+    has_speech = bool(re.search(r"speech[- ]to[- ]text|text[- ]to[- ]speech|\basr\b|\btts\b|voice (bot|assistant)", low))
+    has_finetune = bool(re.search(r"fine[- ]?tun|\blora\b|\bqlora\b", low))
+    has_pred_ml = bool(re.search(r"machine learning model|\bml model|propensity|churn prediction|anomaly detection|fraud detection|time[- ]series model|classification model", low))
+
+    has_cloud_mig = bool(re.search(r"lift[- ]and[- ]shift|infrastructure migration|vm migration|on[- ]prem.*to (azure|aws|gcp)", low))
+    has_data_eng = bool(re.search(r"\blakehouse\b|\bdata warehouse\b|\betl\b|\bdatabricks\b|\bsnowflake\b|\bsynapse\b", low))
+
+    if has_biztalk or (has_ais and has_migration):
+        signals.append("BizTalk/middleware modernization to Azure Integration Services / Logic Apps")
+        ai_req = bool(has_rag or has_llm_app or has_cv or has_speech or has_finetune)
+        return {
+            "primary_domain": "Hybrid Solutions" if ai_req else "Enterprise Integration",
+            "secondary_domains": (["AI / GenAI"] if ai_req else []) + (["Cloud Migration"] if has_cloud_mig else []),
+            "solution_subtype": "Middleware Migration",
+            "ai_application_required": ai_req,
+            "optional_ai_tooling": "Possible, subject to confirmation",
+            "confidence": 0.92 if has_biztalk else 0.85,
+            "reasoning": ("Detected explicit middleware/BizTalk migration signals with no confirmed custom AI application requirement."
+                          if not ai_req else "Detected both middleware migration and explicit AI/GenAI application requirements."),
+            "user_override": False,
+            "evidence_signals": signals,
+        }
+
+    ai_core = any((has_rag, has_llm_app, has_cv, has_speech, has_finetune))
+    if ai_core and (has_api_int or has_ais):
+        sub = "RAG" if has_rag else "Computer Vision" if has_cv else "Speech AI" if has_speech else "LLM Application"
+        return {
+            "primary_domain": "Hybrid Solutions",
+            "secondary_domains": ["AI / GenAI", "Enterprise Integration"],
+            "solution_subtype": sub,
+            "ai_application_required": True,
+            "confidence": 0.82,
+            "reasoning": f"Detected explicit AI signals ({sub}) alongside enterprise integration requirements.",
+            "user_override": False,
+            "evidence_signals": [sub, "Enterprise Integration"],
+        }
+    if ai_core:
+        sub = ("RAG" if has_rag else "Fine-tuning" if has_finetune else "Computer Vision" if has_cv
+               else "Speech AI" if has_speech else "Conversational AI" if re.search(r"chatbot|copilot", low) else "LLM Application")
+        return {
+            "primary_domain": "AI / GenAI",
+            "secondary_domains": ["Predictive Machine Learning"] if has_pred_ml else [],
+            "solution_subtype": sub,
+            "ai_application_required": True,
+            "confidence": 0.86,
+            "reasoning": f"Detected explicit AI / GenAI signals ({sub}).",
+            "user_override": False,
+            "evidence_signals": [sub],
+        }
+    if has_pred_ml:
+        return {
+            "primary_domain": "Predictive Machine Learning",
+            "secondary_domains": [],
+            "solution_subtype": "Forecasting" if "forecast" in low else "Anomaly Detection" if "anomaly" in low else "Classification / Scoring",
+            "ai_application_required": True,
+            "confidence": 0.8,
+            "reasoning": "Detected explicit ML model requirement (not LLM/GenAI).",
+            "user_override": False,
+            "evidence_signals": ["Predictive ML"],
+        }
+    if has_api_int or has_ais:
+        return {
+            "primary_domain": "Enterprise Integration",
+            "secondary_domains": [],
+            "solution_subtype": "API Integration" if "api" in low else "Workflow Automation",
+            "ai_application_required": False,
+            "confidence": 0.78,
+            "reasoning": "Detected integration/API/workflow signals without explicit AI model requirements.",
+            "user_override": False,
+            "evidence_signals": ["Enterprise Integration"],
+        }
+    if has_cloud_mig:
+        return {
+            "primary_domain": "Cloud Migration",
+            "secondary_domains": [],
+            "solution_subtype": "Infrastructure Migration",
+            "ai_application_required": False,
+            "confidence": 0.76,
+            "reasoning": "Detected cloud/infrastructure migration signals.",
+            "user_override": False,
+            "evidence_signals": ["Cloud Migration"],
+        }
+    if has_data_eng:
+        return {
+            "primary_domain": "Data Engineering",
+            "secondary_domains": [],
+            "solution_subtype": "Data Pipeline / ETL",
+            "ai_application_required": False,
+            "confidence": 0.78,
+            "reasoning": "Detected data platform / ETL signals without explicit AI/LLM requirement.",
+            "user_override": False,
+            "evidence_signals": ["Data Engineering"],
+        }
+    return {
+        "primary_domain": "Generic Software Development",
+        "secondary_domains": [],
+        "solution_subtype": "Custom Enterprise Software",
+        "ai_application_required": False,
+        "confidence": 0.65,
+        "reasoning": "No explicit AI, middleware migration, or specialized platform signals detected.",
+        "user_override": False,
+        "evidence_signals": [],
+    }
+
+
+def active_capability_set(capabilities: Optional[Dict[str, Any]]) -> set:
+    """Return capability keys that are allowed to activate implementation tasks.
+    PROPOSED, EXCLUDED, and UNKNOWN capabilities NEVER activate tasks automatically."""
+    if not capabilities:
+        return set()
+    out = set()
+    for key, val in capabilities.items():
+        if isinstance(val, dict):
+            state = str(val.get("state") or "").upper()
+            approved = bool(val.get("user_approved") or val.get("needed"))
+            if state in ("CONFIRMED", "DERIVED") or (state == "PROPOSED" and val.get("user_approved")):
+                out.add(key)
+            elif not state and approved:
+                out.add(key)
+        elif val:
+            out.add(key)
+    return out
+
+
+def gate_ai_task(task_id: str, capabilities: Optional[Dict[str, Any]]) -> Tuple[bool, str, str]:
+    """Check whether a general AI task in the 98-task reference library is justified.
+    Returns (allowed, reason, required_capability_label)."""
+    gate = AI_TASK_GATES.get(task_id)
+    if not gate or capabilities is None:
+        return True, "", ""
+    active = active_capability_set(capabilities)
+    if active & set(gate["required_capabilities"]):
+        return True, f"Required by active capability ({', '.join(sorted(active & set(gate['required_capabilities'])))})", gate["required_capabilities"][0]
+    return False, f"Excluded automatically: no active AI/ML capability ({', '.join(gate['required_capabilities'])})", ", ".join(gate["required_capabilities"])
+
+
+def select_domain_tasks(domain: str, capabilities: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Return candidate Enterprise Integration tasks justified by confirmed/derived capabilities."""
+    if domain not in ("Enterprise Integration", "Hybrid Solutions"):
+        return []
+    active = active_capability_set(capabilities)
+    if not active:
+        return []
+    selected = []
+    for t in ENTERPRISE_INTEGRATION_TASKS:
+        req = set(t.get("required_capabilities") or [])
+        if not req or (active & req):
+            selected.append(dict(t, source="Enterprise Integration Library",
+                                 inclusion_reason=f"Required by active capability: {', '.join(sorted(active & req)) or domain}"))
+    return selected
