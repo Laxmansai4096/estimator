@@ -4,7 +4,7 @@
 const S = {
   token: localStorage.getItem("est_token") || "", user: null, llm: null,
   clients: [], projects: {}, open: {}, view: "empty", cid: null, pid: null,
-  st: null, tab: "requirements", sub: "summary", sel: null, active: null, busy: "", estimate: null, turns: [],
+  st: null, tab: "requirements", sub: "parameters", sel: null, active: null, busy: "", estimate: null, turns: [],
 };
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -144,14 +144,24 @@ function renderSidebar() {
   }
   $("client-list").innerHTML = S.clients.length ? S.clients.map((c) => `
     <div class="client ${S.open[c.id] ? "open" : ""}">
-      <div class="client-name" data-cid="${esc(c.id)}"><span>${esc(c.name)}</span><span class="muted small">${S.open[c.id] ? "▾" : "▸"}</span></div>
-      ${S.open[c.id] ? (S.projects[c.id] || []).map((p) => `<a class="proj ${p.id === S.pid ? "active" : ""}" data-cid="${esc(c.id)}" data-pid="${esc(p.id)}">${esc(p.name)}</a>`).join("")
-        + `<a class="proj proj-new" data-newproj="${esc(c.id)}">+ New project</a><a class="proj proj-new" data-share="${esc(c.id)}" data-name="${esc(c.name)}">👥 Share with a colleague</a>` : ""}
+      <div class="client-name" data-cid="${esc(c.id)}"><span>${esc(c.name)}</span>
+        <span class="row" style="gap:6px;flex:none"><span class="muted small" data-del-client="${esc(c.id)}" data-cname="${esc(c.name)}" title="Delete client" style="cursor:pointer;opacity:0.7">🗑</span><span class="muted small">${S.open[c.id] ? "▾" : "▸"}</span></span></div>
+      ${S.open[c.id] ? `<a class="proj ${S.view === "consolidated" && S.cid === c.id ? "active" : ""}" data-cons="${esc(c.id)}">📊 All use cases (Consolidated)</a>`
+        + (S.projects[c.id] || []).map((p) => `<div class="row" style="padding-right:8px;gap:2px;flex-wrap:nowrap"><a class="proj ${p.id === S.pid ? "active" : ""}" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-cid="${esc(c.id)}" data-pid="${esc(p.id)}">${esc(p.name)}</a><a class="small muted" data-del-proj="${esc(p.id)}" data-cid="${esc(c.id)}" data-pname="${esc(p.name)}" title="Delete use case" style="padding:4px 4px;cursor:pointer;opacity:0.7">🗑</a></div>`).join("")
+        + `<a class="proj proj-new" data-newproj="${esc(c.id)}">+ New use case / project</a><a class="proj proj-new" data-share="${esc(c.id)}" data-name="${esc(c.name)}">👥 Share with a colleague</a>` : ""}
     </div>`).join("") : `<p class="hint" style="padding:0 8px">No clients yet. Create one with +.</p>`;
-  $("client-list").querySelectorAll(".client-name").forEach((el) => (el.onclick = async () => {
+  $("client-list").querySelectorAll(".client-name").forEach((el) => (el.onclick = async (ev) => {
+    if (ev.target.closest("[data-del-client]")) return;
     const cid = el.dataset.cid; S.open[cid] = !S.open[cid];
     if (S.open[cid]) await loadProjects(cid); renderSidebar();
   }));
+  $("client-list").querySelectorAll("[data-del-client]").forEach((el) => (el.onclick = (ev) => {
+    ev.stopPropagation(); confirmDeleteClient(el.dataset.delClient, el.dataset.cname);
+  }));
+  $("client-list").querySelectorAll("[data-del-proj]").forEach((el) => (el.onclick = (ev) => {
+    ev.stopPropagation(); confirmDeleteProject(el.dataset.cid, el.dataset.delProj, el.dataset.pname);
+  }));
+  $("client-list").querySelectorAll("[data-cons]").forEach((el) => (el.onclick = () => openConsolidated(el.dataset.cons)));
   $("client-list").querySelectorAll("[data-pid]").forEach((el) => (el.onclick = () => openProject(el.dataset.cid, el.dataset.pid)));
   $("client-list").querySelectorAll("[data-share]").forEach((el) => (el.onclick = async () => {
     let who = [];
@@ -205,24 +215,131 @@ function newProject(cid) {
     async (f) => { const p = await api("POST", `/api/clients/${cid}/projects`, f); await loadProjects(cid); openProject(cid, p.id); });
 }
 
+function confirmDeleteClient(cid, name) {
+  modal(`<form><h3>Delete client "${esc(name)}"?</h3>
+    <p class="small">This permanently removes <b>${esc(name)}</b>, all of its use cases, uploaded files, requirements, and estimates.</p>
+    <div class="row"><span class="spacer"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn danger" type="submit">Delete client</button></div></form>`,
+    async () => {
+      await api("DELETE", `/api/clients/${cid}`);
+      delete S.projects[cid]; delete S.open[cid];
+      if (S.cid === cid) { S.cid = null; S.pid = null; S.st = null; S.estimate = null; S.cons = null; S.view = "empty"; }
+      await loadClients(); renderSidebar(); renderMain();
+      toast(`Deleted client "${name}"`);
+    });
+}
+function confirmDeleteProject(cid, pid, name) {
+  modal(`<form><h3>Delete use case "${esc(name)}"?</h3>
+    <p class="small">This permanently removes <b>${esc(name)}</b>, its uploaded files, requirements, and all estimate versions.</p>
+    <div class="row"><span class="spacer"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn danger" type="submit">Delete use case</button></div></form>`,
+    async () => {
+      await api("DELETE", `/api/clients/${cid}/projects/${pid}`);
+      await loadProjects(cid);
+      if (S.pid === pid) { S.pid = null; S.st = null; S.estimate = null; S.view = "empty"; }
+      else if (S.view === "consolidated" && S.cid === cid) { await openConsolidated(cid, S.consMode); return; }
+      renderSidebar(); renderMain();
+      toast(`Deleted use case "${name}"`);
+    });
+}
 async function openProject(cid, pid, tab) {
   activity = [];
   S.cid = cid; S.pid = pid; S.view = "project"; S.estimate = null; S.sel = null; S.active = null;
   S.open[cid] = true; if (!S.projects[cid]) await loadProjects(cid);
   await loadProject();
-  S.tab = tab || (S.st.estimates.length ? "estimate" : "requirements"); S.sub = "summary";
+  S.tab = tab || (S.st.estimates.length ? "estimate" : "requirements"); S.sub = "parameters";
   renderSidebar(); renderMain();
   if (S.tab === "estimate") loadLatestEstimate();
 }
 async function loadProject() { S.st = await api("GET", P()); }
 
 // ------------------------------------------------------------------ main router
+async function openConsolidated(cid, mode, selectedIds) {
+  S.cid = cid; S.pid = null; S.view = "consolidated"; S.st = null; S.estimate = null; S.consMode = mode || "consolidated";
+  S.open[cid] = true; if (!S.projects[cid]) await loadProjects(cid);
+  const qs = Array.isArray(selectedIds) ? `?projects=${encodeURIComponent(selectedIds.join(","))}` : "";
+  S.cons = await api("GET", `/api/clients/${cid}/consolidated${qs}`);
+  S.consSel = new Set((S.cons.usecases || []).filter((u) => u.selected !== false).map((u) => u.project_id));
+  renderSidebar(); renderMain();
+}
+function renderConsolidated(m) {
+  const d = S.cons;
+  if (!d) { m.innerHTML = `<div class="card">Loading client consolidated estimate...</div>`; return; }
+  const mode = S.consMode || "consolidated";
+  const sm = d.summary, eo = d.effort_only;
+  const selSet = S.consSel || new Set(d.usecases.filter((u) => u.selected !== false).map((u) => u.project_id));
+  const kpi = (lbl, val, sub) => `<div class="kpi"><div class="k-lbl">${lbl}</div><div class="k-val">${val}</div>${sub ? `<div class="k-sub">${sub}</div>` : ""}</div>`;
+  const ucRows = d.usecases.map((u) => `<tr style="${selSet.has(u.project_id) ? "" : "opacity:0.5"}">
+    <td><input type="checkbox" data-csel="${esc(u.project_id)}" style="width:auto" ${selSet.has(u.project_id) ? "checked" : ""}></td>
+    <td><b>${esc(u.name)}</b>${u.custom_roles && u.custom_roles.length ? ` <span class="badge info" title="Custom roles">${esc(u.custom_roles.join(", "))}</span>` : ""}${u.excluded_phases && u.excluded_phases.length ? ` <span class="badge warn" title="Phase-focused estimate">${18 - u.excluded_phases.length}/18 phases</span>` : ""}</td>
+    <td>${u.estimated ? `<span class="badge ${u.status === "final" ? "ok" : "warn"}">${esc(u.status)} v${u.version}</span>` : `<span class="badge">not estimated</span>`}</td>
+    <td class="small">${u.estimated ? `${esc(u.tier || "")} · ${esc(u.domain || "")}` : "—"}</td>
+    <td class="num">${u.estimated ? u.task_count : "—"}</td>
+    <td class="num">${u.estimated ? fmt(u.summary.delivery) : "—"}</td>
+    <td class="num">${u.estimated ? fmt(u.summary.pm_overhead) : "—"}</td>
+    <td class="num">${u.estimated ? fmt(u.summary.contingency) : "—"}</td>
+    <td class="num"><b>${u.estimated ? fmt(u.summary.total) : "—"}</b></td>
+    <td class="small">${u.estimated ? `${esc(u.start_date)} → ${esc(u.end_date)}` : "—"}</td>
+    ${eo ? "" : `<td class="num">${u.estimated && u.cost ? `${esc(u.cost.currency)} ${fmt(u.cost.total_cost, 0)}` : "—"}</td>`}
+    <td><button class="btn sm" data-open-uc="${esc(u.project_id)}">${u.estimated ? "Open estimate →" : "Add requirements →"}</button></td>
+  </tr>`).join("");
+  m.innerHTML = `
+    <div class="page-head">
+      <div><span class="ph-icon">📊</span><div><div class="crumb">${esc(d.client_name)} · Client-level estimation</div><h2>${mode === "consolidated" ? "Consolidated Client Estimate (Selected Use Cases)" : "Use-Case-Wise Estimation"}</h2></div></div>
+      <div class="row">
+        <span class="badge ${d.pending_usecases ? "warn" : "ok"}">${d.selected_usecases} selected · ${d.estimated_usecases} estimated</span>
+        <button class="btn sm ${mode === "consolidated" ? "primary" : ""}" id="cmode-all">Consolidated</button>
+        <button class="btn sm ${mode === "usecase" ? "primary" : ""}" id="cmode-uc">Use-case-wise</button>
+        <button class="btn sm" id="cons-xlsx">⬇ Export Excel</button>
+        <button class="btn sm danger" id="cons-del-client" title="Delete this client and all its use cases">🗑 Delete client</button>
+      </div>
+    </div>
+    ${d.pending_usecases ? `<div class="banner warn"><b>${d.pending_usecases} selected use case(s) not yet estimated.</b> Only estimated selected use cases are included in the consolidated totals below.</div>` : ""}
+    ${d.cost.mixed_currencies ? `<div class="banner warn"><b>Mixed currencies detected</b> across selected use cases. Review each use case's cost individually before quoting.</div>` : ""}
+    <div class="kpis">
+      ${kpi("Total effort (selected use cases)", `${fmt(sm.total)} PD`, `${fmt(d.effort_hours, 0)} hours · ${d.total_tasks} tasks`)}
+      ${kpi("Combined timeline span", d.schedule.start_date ? `${d.schedule.start_date} → ${d.schedule.end_date}` : "—", `Sum of avg FTE: ${fmt(d.schedule.average_fte)}`)}
+      ${eo ? "" : kpi(`Total cost (${esc(d.cost.currency)})`, fmt(d.cost.total_cost, 0), `Delivery ${fmt(d.cost.delivery_cost, 0)} · PM OH ${fmt(d.cost.pm_overhead_cost, 0)}`)}
+      ${kpi("Use cases included", `${d.estimated_usecases} / ${d.total_usecases}`, `${d.selected_usecases} selected`)}
+    </div>
+    <div class="card"><div class="card-head"><div><h3>Select use cases for ${esc(d.client_name)}</h3><div class="hint">Tick the use cases to proceed with in the consolidated total, or open any use case individually.</div></div>
+      <div class="row"><button class="btn sm" id="cons-all" type="button">Select all</button><button class="btn sm primary" id="cons-apply" type="button">Recalculate selected</button></div></div>
+      <div class="table-wrap"><table class="small"><thead><tr><th></th><th>Use case</th><th>Status</th><th>Tier · Domain</th><th class="num">Tasks</th><th class="num">Delivery</th><th class="num">PM OH</th><th class="num">Cont.</th><th class="num">Total PD</th><th>Dates</th>${eo ? "" : `<th class="num">Cost</th>`}<th></th></tr></thead><tbody>
+        ${ucRows || `<tr><td colspan="12" class="muted">No use cases yet for this client. Add one with "+ New use case / project" in the sidebar.</td></tr>`}
+        ${d.estimated_usecases > 0 ? `<tr style="font-weight:700;border-top:2px solid var(--line)"><td></td><td>TOTAL (${d.estimated_usecases} selected)</td><td></td><td></td><td class="num">${d.total_tasks}</td><td class="num">${fmt(sm.delivery)}</td><td class="num">${fmt(sm.pm_overhead)}</td><td class="num">${fmt(sm.contingency)}</td><td class="num">${fmt(sm.total)}</td><td class="small">${esc(d.schedule.start_date || "")} → ${esc(d.schedule.end_date || "")}</td>${eo ? "" : `<td class="num">${esc(d.cost.currency)} ${fmt(d.cost.total_cost, 0)}</td>`}<td></td></tr>` : ""}
+      </tbody></table></div></div>
+    ${mode === "consolidated" && d.estimated_usecases ? `
+      <div class="grid2">
+        <div class="card"><div class="card-head"><h3>Consolidated role breakdown</h3><span class="hint">Across selected use cases</span></div>
+          <table class="small"><thead><tr><th>Role</th><th class="num">Days</th><th class="num">Share</th>${eo ? "" : `<th class="num">Cost</th>`}<th>Use cases</th></tr></thead><tbody>
+            ${d.roles.map((r) => `<tr><td><b>${esc(r.title)}</b> <span class="badge">${esc(r.role)}</span></td><td class="num">${fmt(r.days)}</td><td class="num">${d.summary.delivery + d.summary.pm_tasks ? fmt(r.days / (d.summary.delivery + d.summary.pm_tasks) * 100, 0) : 0}%</td>${eo ? "" : `<td class="num">${fmt(r.cost, 0)}</td>`}<td class="muted">${esc(r.usecases.join(", "))}</td></tr>`).join("")}
+          </tbody></table></div>
+        <div class="card"><div class="card-head"><h3>Consolidated phase breakdown</h3><span class="hint">Earliest start to latest end per phase</span></div>
+          <table class="small"><thead><tr><th>Phase</th><th class="num">Effort (PD)</th><th>Span</th></tr></thead><tbody>
+            ${d.phases.map((p) => `<tr><td><b>${esc(p.phase)}</b> ${esc(p.name)}</td><td class="num">${fmt(p.effort_days)}</td><td class="muted">${esc(p.start_date || "")} → ${esc(p.end_date || "")}</td></tr>`).join("")}
+          </tbody></table></div>
+      </div>` : ""}`;
+  $("cmode-all").onclick = () => { S.consMode = "consolidated"; renderMain(); };
+  $("cmode-uc").onclick = () => { S.consMode = "usecase"; renderMain(); };
+  $("cons-all").onclick = () => { m.querySelectorAll("[data-csel]").forEach((c) => { c.checked = true; }); };
+  $("cons-apply").onclick = () => {
+    const ids = [...m.querySelectorAll("[data-csel]:checked")].map((c) => c.dataset.csel);
+    if (!ids.length) { toast("Select at least one use case to consolidate.", true); return; }
+    openConsolidated(d.client_id, mode, ids);
+  };
+  $("cons-xlsx").onclick = () => {
+    const ids = [...m.querySelectorAll("[data-csel]:checked")].map((c) => c.dataset.csel);
+    const qs = ids.length ? `?projects=${encodeURIComponent(ids.join(","))}` : "";
+    download(`/api/clients/${d.client_id}/consolidated.xlsx${qs}`, `${d.client_name} consolidated estimate.xlsx`);
+  };
+  $("cons-del-client").onclick = () => confirmDeleteClient(d.client_id, d.client_name);
+  m.querySelectorAll("[data-open-uc]").forEach((b) => (b.onclick = () => openProject(d.client_id, b.dataset.openUc, "estimate")));
+}
 function renderMain() {
   const m = $("main");
   if (S.view === "admin") return renderAdmin(m);
   if (S.view === "evaluation") return renderEvaluation(m);
   if (S.view === "users") return renderUsers(m);
   if (S.view === "provider") return renderProvider(m);
+  if (S.view === "consolidated") return renderConsolidated(m);
   if (S.view !== "project" || !S.st) {
     const steps = [["📄", "Requirements", "Create a client and a project in the sidebar, then paste or upload what the client sent. Click Analyse and estimate."],
       ["📌", "Questions and assumptions", "The AI lists what the material does not say, and what it assumed meanwhile. Answer what you can; change or remove any assumption that is not valid."],
@@ -235,10 +352,12 @@ function renderMain() {
   const st = S.st, rd = st.readiness;
   m.innerHTML = `
     <div class="page-head"><div><span class="ph-icon">🏗️</span><div><div class="crumb">${esc(st.client_name)} · Solutions Architect workspace</div><h2>${esc(st.project.name)}</h2></div></div>
-      <div class="row">${busyHtml()} ${readinessBadge(rd)}</div></div>
+      <div class="row">${busyHtml()} <button class="btn sm" id="goto-cons" title="Switch to consolidated estimate across all use cases of this client">📊 All use cases (Client total)</button> <button class="btn sm danger" id="del-this-proj" title="Delete this use case">🗑 Delete</button> ${readinessBadge(rd)}</div></div>
     ${!st.llm.configured ? `<div class="banner bad">No AI provider is configured, so requirement analysis and clarification are unavailable. <a data-goto-admin>Choose one on the AI provider page</a>.</div>` : ""}
     <div id="tab-body"></div>`;
   renderStages();
+  const gc = $("goto-cons"); if (gc) gc.onclick = () => openConsolidated(S.cid, "consolidated");
+  const dp = $("del-this-proj"); if (dp) dp.onclick = () => confirmDeleteProject(S.cid, S.pid, st.project.name);
   m.querySelectorAll("[data-goto-admin]").forEach((a) => (a.onclick = () => { S.view = "provider"; renderSidebar(); renderMain(); }));
   const body = $("tab-body");
   (({ requirements: tabRequirements, estimate: tabEstimate, questions: tabQuestions })[S.tab] || tabRequirements)(body);
@@ -310,10 +429,10 @@ function tabRequirements(el) {
       const r = await api("POST", P() + "/analyze");
       S.intakeDraft = null; await loadProject(); S.estimate = null;
       if ((r.result.warnings || []).length) toast(r.result.warnings[0], true);
-      await recalc(); S.tab = "estimate"; S.sub = "summary";
+      await recalc(); S.tab = "estimate"; S.sub = "parameters";
     });
   };
-  const rp = $("resume-pass"); if (rp) rp.onclick = () => run("AI is checking the requirements...", async () => { await recalc(); S.tab = "estimate"; S.sub = "summary"; });
+  const rp = $("resume-pass"); if (rp) rp.onclick = () => run("AI is checking the requirements...", async () => { await recalc(); S.tab = "estimate"; S.sub = "parameters"; });
   el.querySelectorAll("[data-prio]").forEach((s) => (s.onchange = () => run("Saving...", async () => { await api("PATCH", `${P()}/requirements/${s.dataset.prio}`, { priority: s.value }); await loadProject(); })));
   el.querySelectorAll("[data-delreq]").forEach((b) => (b.onclick = () => confirm("Delete this requirement and its clarification history?") &&
     run("Deleting...", async () => { await api("DELETE", `${P()}/requirements/${b.dataset.delreq}`); await loadProject(); })));
@@ -388,7 +507,7 @@ function profileField(f, spec) {
   else input = `<input data-pf="${f}" type="${spec.type === "number" ? "number" : spec.type === "date" ? "date" : "text"}" ${spec.type === "number" ? 'min="0" step="any"' : ""} value="${esc(val)}" ${dis}>`;
   return `<label><span class="lh">${esc(spec.label)}${spec.required ? " *" : ""}${src}${confirmBtn}</span>${input}</label>`;
 }
-const SUBS = [["summary", "Summary"], ["plan", "Plan & team"], ["ai", "AI workstream"], ["solution", "Solution & design"], ["sizing", "Sizing & materials"], ["parameters", "Parameters & tasks"], ["files", "Versions & files"], ["activity", "Activity"]];
+const SUBS = [["parameters", "Parameters & tasks"], ["summary", "Summary"], ["plan", "Plan & team"], ["ai", "AI workstream"], ["non_ai", "Non-AI workstream"], ["solution", "Solution & design"], ["sizing", "Sizing & materials"], ["files", "Versions & files"], ["activity", "Activity"]];
 function tabEstimate(el) {
   const st = S.st, rd = st.readiness, e = S.estimate;
   if (!st.estimates.length) {
@@ -407,7 +526,7 @@ function tabEstimate(el) {
         <div class="hint">${rd && rd.ready ? "Every question and value is resolved." : `It rests on <a data-go-q>${nOpen} open question(s) and ${nAsm} assumption(s)</a>. It is recalculated when you answer or change them.`}</div></div>
       <span class="spacer"></span>${busyHtml()}
       <button class="btn" id="recalc" ${S.busy ? "disabled" : ""}>Recalculate</button>
-      <button class="btn" data-xlsx="${esc(e.id)}" data-v="${e.version}">⬇ Excel</button><button class="btn" data-pdf="${esc(e.id)}" data-v="${e.version}">⬇ PDF report</button>
+      <button class="btn" data-xlsx="${esc(e.id)}" data-v="${e.version}">⬇ Excel</button><button class="btn" data-pdf="${esc(e.id)}" data-v="${e.version}">⬇ PDF report</button><button class="btn" data-pptx="${esc(e.id)}" data-v="${e.version}" title="Estimate slides for the solution pack">⬇ PowerPoint</button>
       ${isNewest && !final ? `<button class="btn primary" id="mark-final" ${S.busy ? "disabled" : ""} title="Declare this version the final estimate">Mark as final</button>` : ""}</div>
     <div class="tabs sub">${SUBS.map(([k, l]) => `<div class="tab ${S.sub === k ? "active" : ""}" data-sub="${k}">${l}</div>`).join("")}</div>
     <div id="sub-body"></div>`;
@@ -420,7 +539,7 @@ function tabEstimate(el) {
     await loadProject(); await loadLatestEstimate(e.id); toast(`Version ${e.version} is the final estimate. Its Excel and PDF are in the output folder.`);
   });
   const body = $("sub-body");
-  ({ summary: subSummary, plan: tabPlan, ai: tabAI, solution: subSolution, sizing: subSizing, parameters: subParameters, files: subFiles, activity: tabActivity })[S.sub](body);
+  ({ summary: subSummary, plan: tabPlan, ai: tabAI, non_ai: tabNonAI, solution: subSolution, sizing: subSizing, parameters: subParameters, files: subFiles, activity: tabActivity })[S.sub](body);
   wireVersions(el);
 }
 function subSummary(el) {
@@ -435,6 +554,8 @@ function subSummary(el) {
     ${r.scope ? `<div class="banner info"><b>Kind of solution:</b> ${esc(r.scope.solution_type)}. ${r.scope.fitted
         ? `The task list is fitted to it: ${r.scope.left_out} standard task(s) left out as not needed, ${r.scope.added} added for this kind of solution.`
         : "The full standard task list is used (fitting is switched off)."} <a data-go-sub="parameters">Change</a></div>` : ""}
+    ${(r.excluded_roles || []).length ? `<div class="banner warn"><b>Excluded role(s):</b> ${esc(r.excluded_roles.map((c) => ((S.st.roles || []).find((x) => x.code === c) || {}).title || c).join(", "))}. Tasks led by these roles are left out of this estimate. <a data-go-sub="parameters">Change</a></div>` : ""}
+    ${(r.excluded_phases || []).length ? `<div class="banner warn"><b>Phase-focused estimate (${18 - r.excluded_phases.length} of 18 phases included).</b> Excluded phase(s): ${esc(r.excluded_phases.join(", "))}. <a data-go-sub="parameters">Change</a></div>` : ""}
     ${estimateView(e)}`;
   el.querySelectorAll("[data-go-sub]").forEach((a) => (a.onclick = () => goTab("estimate", a.dataset.goSub)));
 }
@@ -442,17 +563,152 @@ function scopeCard() {
   const sc = S.st.scope;
   if (!sc) return `<div class="card row"><div><b>Kind of solution</b><div class="hint">Not worked out yet for this project. It decides which tasks apply.</div></div><span class="spacer"></span><button class="btn" id="scope-detect" ${S.busy ? "disabled" : ""}>Work it out</button></div>`;
   return `<div class="card"><div class="card-head"><div><h3>Kind of solution: ${esc(sc.solution_type)}</h3><div class="hint">Tick what this solution needs. Standard tasks for anything unticked are left out; extra tasks are added for the last four when ticked.</div></div>
-      <button class="btn sm" id="scope-detect" ${S.busy ? "disabled" : ""}>Work it out again</button></div>
+      <div class="row"><button class="btn sm" id="scope-all" type="button">Select all</button><button class="btn sm" id="scope-clear" type="button">Clear</button><button class="btn sm" id="scope-detect" ${S.busy ? "disabled" : ""}>Work it out again</button></div></div>
     <div class="grid-form">${sc.capabilities.map((c) => `<label class="row" style="flex-direction:row;gap:8px;align-items:flex-start" title="${esc(c.quote || "")}">
       <input type="checkbox" data-cap="${esc(c.key)}" style="width:auto;margin-top:3px" ${c.needed ? "checked" : ""}><span>${esc(c.label)}${c.by === "architect" ? ` <span class="badge">set by you</span>` : ""}${c.quote ? `<div class="hint">“${esc(c.quote)}”</div>` : ""}</span></label>`).join("")}</div>
     <div class="row" style="margin-top:12px"><label class="row small" style="flex-direction:row;gap:6px"><input type="checkbox" id="scope-on" style="width:auto" ${sc.enabled ? "checked" : ""}> Fit the task list to this kind of solution</label>
       <span class="spacer"></span><button class="btn primary" id="scope-save" ${S.busy ? "disabled" : ""}>Save and recalculate</button></div></div>`;
 }
 function wireScope(el) {
+  const sa = $("scope-all"); if (sa) sa.onclick = () => el.querySelectorAll("[data-cap]").forEach((c) => { c.checked = true; });
+  const sc = $("scope-clear"); if (sc) sc.onclick = () => el.querySelectorAll("[data-cap]").forEach((c) => { c.checked = false; });
   const d = $("scope-detect"); if (d) d.onclick = () => run("AI is working out the kind of solution...", async () => { await api("POST", P() + "/scope/detect"); await recalc(); });
   const sv = $("scope-save"); if (sv) sv.onclick = () => {
     const capabilities = Object.fromEntries([...el.querySelectorAll("[data-cap]")].map((c) => [c.dataset.cap, c.checked])), enabled = $("scope-on").checked;
     run("Saving...", async () => { await api("PUT", P() + "/scope", { enabled, capabilities }); await recalc(); });
+  };
+}
+function rolesCard() {
+  const roles = S.st.roles || [];
+  if (!roles.length) return "";
+  const excluded = new Set(S.st.excluded_roles || []);
+  const nInc = roles.length - excluded.size;
+  const phases = S.st.phases || [];
+  const drivers = S.st.scale_drivers || ["NONE"];
+  const metaTag = (r) => {
+    if (!r.custom) return "";
+    const parts = [];
+    if (r.phase) parts.push(r.phase);
+    if (r.base_days) parts.push(`${fmt(r.base_days)}d base`);
+    if (r.scale_driver && r.scale_driver !== "NONE") parts.push(r.scale_driver);
+    if (r.uplift && r.uplift !== "NONE") parts.push(r.uplift);
+    return parts.length ? `<div class="hint" style="color:var(--info)">${esc(parts.join(" · "))}</div>` : `<div class="hint" style="color:var(--warn)">No baseline effort set (add a task below)</div>`;
+  };
+  return `<div class="card"><div class="card-head"><div><h3>Roles included in this estimate</h3>
+      <div class="hint">Uncheck roles this project does not need (for example AI / ML Engineer, MLOps Engineer or UX / UI Designer), or use <b>Other</b> to add any custom role with its estimation parameters.</div></div>
+      <div class="row"><span class="badge ${excluded.size ? "warn" : "ok"}">${nInc} of ${roles.length} selected</span>
+        <button class="btn sm" id="roles-all" type="button">Select all</button>
+        <button class="btn sm" id="roles-clear" type="button">Clear</button></div></div>
+    <div class="grid-form">${roles.map((r) => `<label class="row" style="flex-direction:row;gap:8px;align-items:flex-start" title="${esc(r.responsibilities || "")}">
+      <input type="checkbox" data-role="${esc(r.code)}" style="width:auto;margin-top:3px" ${excluded.has(r.code) ? "" : "checked"}>
+      <span style="flex:1"><b>${esc(r.title)}</b> <span class="badge">${esc(r.code)}</span>${r.custom ? ` <span class="badge info">custom</span> <a data-del-role="${esc(r.code)}" title="Remove custom role" style="color:var(--bad);margin-left:2px">&times;</a>` : ""}${metaTag(r)}${r.responsibilities ? `<div class="hint">${esc(r.responsibilities)}</div>` : ""}</span></label>`).join("")}</div>
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line2)">
+      <div class="small" style="font-weight:700;margin-bottom:8px">Other — add a custom role (formula-driven effort, FTE &amp; cost)</div>
+      <div class="grid-form">
+        <label>Role name *<input id="custom-role-title" maxlength="80" placeholder="e.g. Salesforce Developer, DevOps Engineer"></label>
+        <label>Short code (optional)<input id="custom-role-code" maxlength="12" placeholder="e.g. SFD"></label>
+        <label>Primary phase *<select id="custom-role-phase">${phases.map((p) => `<option value="${esc(p.code)}" ${p.code === "P10" ? "selected" : ""}>${esc(p.code)} ${esc(p.name)}</option>`).join("")}</select></label>
+        <label>Base days (Prod Grade, medium) *<input id="custom-role-days" type="number" min="0.25" max="200" step="0.5" value="10" title="Scaled automatically by tier, scale driver, uplift, and complexity"></label>
+        <label>Scale driver<select id="custom-role-driver">${drivers.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("")}</select></label>
+        <label>Uplift multiplier<select id="custom-role-uplift"><option value="NONE">None (1.0x)</option><option value="SEC">Security (SEC)</option><option value="COMP">Compliance (COMP)</option></select></label>
+        <label>Day rate (optional)<input id="custom-role-rate" type="number" min="0" step="10" placeholder="Avg rate if blank"></label>
+        <label>Responsibilities (optional)<input id="custom-role-resp" maxlength="300" placeholder="e.g. Apex, Flows, LWC, CRM integration"></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <span class="hint">Base days are scaled by the exact same Excel formula: tier &times; scale driver &times; uplift &times; complexity, then spread across the selected phase for weekly FTE.</span>
+        <span class="spacer"></span>
+        <button class="btn primary" id="custom-role-add" type="button" ${S.busy ? "disabled" : ""}>+ Add role &amp; recalculate</button>
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px"><span class="hint">Excluding Project / Delivery Manager also removes project management overhead. Custom roles are passed to the AI when tailoring tasks.</span>
+      <span class="spacer"></span><button class="btn" id="roles-save" ${S.busy ? "disabled" : ""}>Use selected roles and recalculate</button></div></div>`;
+}
+function wireRoles(el) {
+  const all = $("roles-all");
+  if (all) all.onclick = () => el.querySelectorAll("[data-role]").forEach((c) => { c.checked = true; });
+  const clr = $("roles-clear");
+  if (clr) clr.onclick = () => el.querySelectorAll("[data-role]").forEach((c) => { c.checked = false; });
+  const add = $("custom-role-add");
+  if (add) add.onclick = () => {
+    const title = ($("custom-role-title").value || "").trim();
+    const code = ($("custom-role-code").value || "").trim();
+    const phase = $("custom-role-phase").value || "P10";
+    const base_days = Number($("custom-role-days").value);
+    const scale_driver = $("custom-role-driver").value || "NONE";
+    const uplift = $("custom-role-uplift").value || "NONE";
+    const rateRaw = ($("custom-role-rate").value || "").trim();
+    const day_rate = rateRaw === "" ? null : Number(rateRaw);
+    const responsibilities = ($("custom-role-resp").value || "").trim();
+    if (title.length < 2) { toast("Enter a role name (at least 2 characters).", true); return; }
+    if (!(base_days > 0)) { toast("Enter base days greater than 0.", true); return; }
+    if (day_rate !== null && (!(day_rate >= 0) || Number.isNaN(day_rate))) { toast("Day rate must be 0 or greater.", true); return; }
+    run("Adding custom role and recalculating...", async () => {
+      const r = await api("POST", P() + "/roles/custom", { title, code, phase, base_days, scale_driver, uplift, day_rate, responsibilities });
+      S.st.roles = r.roles; S.st.excluded_roles = r.excluded;
+      await recalc();
+      toast(`Added ${r.role.title} (${r.role.code}) — scaled across ${r.role.phase}`);
+    });
+  };
+  el.querySelectorAll("[data-del-role]").forEach((a) => (a.onclick = (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    const code = a.dataset.delRole;
+    run(`Removing custom role ${code} and recalculating...`, async () => {
+      const r = await api("DELETE", `${P()}/roles/custom/${encodeURIComponent(code)}`);
+      S.st.roles = r.roles; S.st.excluded_roles = r.excluded;
+      await recalc();
+      toast(`Removed custom role ${code}`);
+    });
+  }));
+  const sv = $("roles-save");
+  if (sv) sv.onclick = () => {
+    const included = [...el.querySelectorAll("[data-role]:checked")].map((c) => c.dataset.role);
+    if (!included.length) { toast("Select at least one role to include in the estimate.", true); return; }
+    run("Saving roles and recalculating...", async () => { await api("PUT", P() + "/roles", { included }); await recalc(); });
+  };
+}
+const PHASE_PRESETS = {
+  all: null,
+  dev: ["P06", "P07", "P08", "P09", "P10"],
+  test: ["P11", "P15"],
+  deploy: ["P13", "P14", "P16"],
+  design: ["P01", "P02", "P03", "P04", "P05"],
+};
+function phasesCard() {
+  const phases = S.st.phases || [];
+  if (!phases.length) return "";
+  const excluded = new Set(S.st.excluded_phases || []);
+  const nInc = phases.length - excluded.size;
+  return `<div class="card"><div class="card-head"><div><h3>Phases included in this estimate</h3>
+      <div class="hint">Focus on specific project phases (for example only <b>Development</b> now, and <b>Testing &amp; Evaluation</b> later). Tasks outside the checked phases are left out of effort, schedule and cost.</div></div>
+      <div class="row"><span class="badge ${excluded.size ? "warn" : "ok"}">${nInc} of ${phases.length} selected</span>
+        <button class="btn sm" id="phases-all" type="button">Select all</button>
+        <button class="btn sm" id="phases-clear" type="button">Clear</button></div></div>
+    <div class="row" style="margin-bottom:10px">
+      <span class="hint">Quick presets:</span>
+      <button class="btn sm" type="button" data-ph-preset="all">All</button>
+      <button class="btn sm" type="button" data-ph-preset="design">Discovery &amp; Design</button>
+      <button class="btn sm" type="button" data-ph-preset="dev">Development only</button>
+      <button class="btn sm" type="button" data-ph-preset="test">Testing &amp; Evaluation</button>
+      <button class="btn sm" type="button" data-ph-preset="deploy">Deploy &amp; Ops</button>
+    </div>
+    <div class="grid-form">${phases.map((p) => `<label class="row" style="flex-direction:row;gap:8px;align-items:flex-start">
+      <input type="checkbox" data-phase="${esc(p.code)}" style="width:auto;margin-top:3px" ${excluded.has(p.code) ? "" : "checked"}>
+      <span><b>${esc(p.code)}</b> ${esc(p.name)}</span></label>`).join("")}</div>
+    <div class="row" style="margin-top:12px"><span class="hint">Excluding P18 (Project Management &amp; Governance) also removes PM overhead.</span>
+      <span class="spacer"></span><button class="btn primary" id="phases-save" ${S.busy ? "disabled" : ""}>Use selected phases and recalculate</button></div></div>`;
+}
+function wirePhases(el) {
+  const pa = $("phases-all"); if (pa) pa.onclick = () => el.querySelectorAll("[data-phase]").forEach((c) => { c.checked = true; });
+  const pc = $("phases-clear"); if (pc) pc.onclick = () => el.querySelectorAll("[data-phase]").forEach((c) => { c.checked = false; });
+  el.querySelectorAll("[data-ph-preset]").forEach((b) => (b.onclick = () => {
+    const keep = PHASE_PRESETS[b.dataset.phPreset];
+    el.querySelectorAll("[data-phase]").forEach((c) => { c.checked = !keep || keep.includes(c.dataset.phase); });
+  }));
+  const sv = $("phases-save");
+  if (sv) sv.onclick = () => {
+    const included = [...el.querySelectorAll("[data-phase]:checked")].map((c) => c.dataset.phase);
+    if (!included.length) { toast("Select at least one phase to include in the estimate.", true); return; }
+    run("Saving phases and recalculating...", async () => { await api("PUT", P() + "/phases", { included }); await recalc(); });
   };
 }
 function subParameters(el) {
@@ -469,27 +725,48 @@ function subParameters(el) {
         `<tr><td>${esc(st.profile_fields[f].label)}</td><td class="num"><b>${n}</b></td><td>${esc(names)}</td><td><a data-usesug="${f}" data-n="${n}">use</a></td></tr>`).join("")}</tbody></table></div>` : ""}
       <div class="row" style="margin-top:12px"><span class="hint">Change a value, then recalculate.</span><span class="spacer"></span><button class="btn primary" id="recalc2" ${S.busy ? "disabled" : ""}>Recalculate</button></div>
     </div>
-    <div class="card"><div class="card-head"><div><h3>Tasks specific to this solution (optional)</h3><div class="hint">The AI can propose extra tasks, and standard tasks to drop, for this particular solution. Only the ones you tick are used.</div></div>
+    ${rolesCard()}
+    ${phasesCard()}
+    <div class="card"><div class="card-head"><div><h3>Tasks specific to this solution (optional)</h3><div class="hint">The AI can propose extra tasks, and standard tasks to drop, for this particular solution — or add a task manually below (for example to assign work to a custom role). Only the ones you tick are used.</div></div>
       <button class="btn" id="tailor" ${S.busy || !st.llm.configured ? "disabled" : ""}>${t.add ? "Propose again" : "Propose changes"}</button></div>
-      ${t.add ? `<table class="small"><thead><tr><th></th><th>Change</th><th>Phase</th><th>Role</th><th class="num">Proposed days</th><th>Why</th></tr></thead><tbody>
-        ${t.add.map((x) => `<tr><td><input type="checkbox" data-tadd="${esc(x.task_id)}" ${x.accepted ? "checked" : ""}></td><td><span class="badge ok">add</span> ${esc(x.task)}</td><td>${esc(x.phase)}</td><td>${esc(x.primary_role)}</td><td class="num">${fmt(x.base_days)}</td><td>${esc(x.rationale)} <span class="muted">${esc((x.requirement_refs || []).join(", "))}</span></td></tr>`).join("")}
-        ${t.remove.map((x) => `<tr><td><input type="checkbox" data-trem="${esc(x.task_id)}" ${x.accepted ? "checked" : ""}></td><td><span class="badge bad">drop</span> ${esc(x.task_id)}</td><td></td><td></td><td></td><td>${esc(x.reason)}</td></tr>`).join("")}
-        ${!t.add.length && !t.remove.length ? `<tr><td colspan="6" class="muted">No changes proposed. The standard task list covers this scope.</td></tr>` : ""}
-      </tbody></table><button class="btn sm primary" id="save-tailor" style="margin-top:8px">Use the ticked changes and recalculate</button>` : ""}
+      ${(t.add || []).length || (t.remove || []).length ? `<table class="small"><thead><tr><th></th><th>Change</th><th>Phase</th><th>Role</th><th class="num">Proposed days</th><th>Why</th></tr></thead><tbody>
+        ${(t.add || []).map((x) => `<tr><td><input type="checkbox" data-tadd="${esc(x.task_id)}" ${x.accepted ? "checked" : ""}></td><td><span class="badge ok">add</span> ${esc(x.task)}</td><td>${esc(x.phase)}</td><td>${esc(x.primary_role)}</td><td class="num">${fmt(x.base_days)}</td><td>${esc(x.rationale)} <span class="muted">${esc((x.requirement_refs || []).join(", "))}</span></td></tr>`).join("")}
+        ${(t.remove || []).map((x) => `<tr><td><input type="checkbox" data-trem="${esc(x.task_id)}" ${x.accepted ? "checked" : ""}></td><td><span class="badge bad">drop</span> ${esc(x.task_id)}</td><td></td><td></td><td></td><td>${esc(x.reason)}</td></tr>`).join("")}
+      </tbody></table><div class="row" style="margin-top:8px"><button class="btn sm" id="tailor-all" type="button">Select all</button><button class="btn sm" id="tailor-clear" type="button">Clear</button><button class="btn sm primary" id="save-tailor">Use the ticked changes and recalculate</button></div>` : t.add ? `<div class="muted small">No changes proposed. The standard task list covers this scope.</div>` : ""}
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line2)">
+        <div class="small" style="font-weight:700;margin-bottom:8px">Add a task manually (including for custom roles)</div>
+        <div class="row" style="align-items:flex-end">
+          <label style="flex:1;min-width:160px">Phase<select id="mt-phase">${(st.phases || []).map((p) => `<option value="${esc(p.code)}">${esc(p.code)} ${esc(p.name)}</option>`).join("")}</select></label>
+          <label style="flex:2;min-width:200px">Task name<input id="mt-task" maxlength="200" placeholder="e.g. CI/CD pipeline & deployment"></label>
+          <label style="flex:1;min-width:160px">Role<select id="mt-role">${(st.roles || []).filter((r) => !(st.excluded_roles || []).includes(r.code)).map((r) => `<option value="${esc(r.code)}">${esc(r.title)} (${esc(r.code)})</option>`).join("")}</select></label>
+          <label style="width:100px">Base days<input id="mt-days" type="number" min="0.25" max="200" step="0.5" value="5"></label>
+          <button class="btn" id="mt-add" type="button" ${S.busy ? "disabled" : ""}>+ Add & recalculate</button>
+        </div>
+      </div>
     </div>`;
   el.querySelectorAll("[data-pf]").forEach((i) => (i.onchange = () => setProfile({ [i.dataset.pf]: i.value })));
   el.querySelectorAll("[data-confirm]").forEach((a) => (a.onclick = () => setProfile({ [a.dataset.confirm]: S.st.profile[a.dataset.confirm].value })));
   el.querySelectorAll("[data-usesug]").forEach((a) => (a.onclick = () => setProfile({ [a.dataset.usesug]: Number(a.dataset.n) })));
   $("recalc2").onclick = () => run("Calculating...", () => recalc());
   wireScope(el);
+  wireRoles(el);
+  wirePhases(el);
   const tb = $("tailor"); if (tb) tb.onclick = () => run("AI is looking for tasks specific to this solution...", async () => { await api("POST", P() + "/tailoring"); await loadProject(); });
+  const ta = $("tailor-all"); if (ta) ta.onclick = () => el.querySelectorAll("[data-tadd],[data-trem]").forEach((c) => { c.checked = true; });
+  const tc = $("tailor-clear"); if (tc) tc.onclick = () => el.querySelectorAll("[data-tadd],[data-trem]").forEach((c) => { c.checked = false; });
   const sv = $("save-tailor"); if (sv) sv.onclick = () => {
     const add = [...el.querySelectorAll("[data-tadd]:checked")].map((c) => c.dataset.tadd), remove = [...el.querySelectorAll("[data-trem]:checked")].map((c) => c.dataset.trem);
     run("Calculating...", async () => { await api("PUT", P() + "/tailoring/accept", { add, remove }); await recalc(); });
   };
+  const mta = $("mt-add"); if (mta) mta.onclick = () => {
+    const task = ($("mt-task").value || "").trim(), phase = $("mt-phase").value, primary_role = $("mt-role").value, base_days = Number($("mt-days").value);
+    if (task.length < 2) { toast("Enter a task name.", true); return; }
+    if (!(base_days > 0)) { toast("Enter base days greater than 0.", true); return; }
+    run("Adding task and recalculating...", async () => { await api("POST", P() + "/tailoring/add", { phase, task, primary_role, base_days }); await recalc(); });
+  };
 }
 function subFiles(el) {
-  el.innerHTML = `${versions()}<div class="card"><h3>Where the files are</h3><p class="small">Every version is saved as <span class="mono">Estimate_v&lt;number&gt;.xlsx</span> and <span class="mono">Estimate_v&lt;number&gt;.pdf</span> in this project's output folder on the computer that runs the estimator:</p>
+  el.innerHTML = `${versions()}<div class="card"><h3>Where the files are</h3><p class="small">Every version is saved as <span class="mono">Estimate_v&lt;number&gt;.xlsx</span>, <span class="mono">Estimate_v&lt;number&gt;.pdf</span> and <span class="mono">Estimate_v&lt;number&gt;.pptx</span> in this project's output folder on the computer that runs the estimator:</p>
     <p class="mono small" style="word-break:break-all">${esc(S.st.output_folder)}</p><p class="hint">The documents you uploaded are next to it, in the input folder.</p></div>`;
 }
 async function setProfile(body) {
@@ -502,25 +779,36 @@ function versions() {
     ${list.map((e) => `<tr class="click ${S.estimate && S.estimate.id === e.id ? "active" : ""}" data-est="${esc(e.id)}"><td>v${e.version}</td><td class="small">${esc(e.created_at.replace("T", " ").slice(0, 16))}</td>
       <td class="num">${fmt(e.total)}</td><td>${e.status === "final" ? '<span class="badge ok">final</span>' : e.status === "superseded" ? '<span class="badge warn">earlier final</span>' : '<span class="badge">draft</span>'}</td>
       <td class="row" style="justify-content:flex-end">
-        <button class="btn sm" data-xlsx="${esc(e.id)}" data-v="${e.version}">Excel</button><button class="btn sm" data-pdf="${esc(e.id)}" data-v="${e.version}">PDF</button>${S.user.role === "ADMIN" ? `<button class="btn sm" data-xlsxd="${esc(e.id)}" data-v="${e.version}" title="Adds the calculation columns. Administrators only.">Calculation detail</button>` : ""}</td></tr>`).join("")}
+        <button class="btn sm" data-xlsx="${esc(e.id)}" data-v="${e.version}">Excel</button><button class="btn sm" data-pdf="${esc(e.id)}" data-v="${e.version}">PDF</button><button class="btn sm" data-pptx="${esc(e.id)}" data-v="${e.version}" title="Estimate slides for the solution pack">PowerPoint</button>${S.user.role === "ADMIN" ? `<button class="btn sm" data-xlsxd="${esc(e.id)}" data-v="${e.version}" title="Adds the calculation columns. Administrators only.">Calculation detail</button>` : ""}</td></tr>`).join("")}
   </tbody></table></div>`;
 }
 function wireVersions(el) {
   el.querySelectorAll("[data-est]").forEach((r) => (r.onclick = (e) => { if (e.target.tagName !== "BUTTON") loadLatestEstimate(r.dataset.est); }));
   el.querySelectorAll("[data-xlsx]").forEach((b) => (b.onclick = () => download(`${P()}/estimates/${b.dataset.xlsx}/export.xlsx`, `${S.st.project.name} v${b.dataset.v}.xlsx`)));
-  el.querySelectorAll("[data-pdf]").forEach((b) => (b.onclick = () => download(`${P()}/estimates/${b.dataset.pdf}/report.pdf`, `${S.st.project.name} v${b.dataset.v}.pdf`)));
+  el.querySelectorAll("[data-pdf]").forEach((b) => (b.onclick = () => {
+    const dt = (S.dayGenerated && S.dayGenerated[b.dataset.pdf]) || (S.dayTasks && S.dayTasks.id === b.dataset.pdf) ? 1 : 0;
+    download(`${P()}/estimates/${b.dataset.pdf}/report.pdf?day_tasks=${dt}`, `${S.st.project.name} v${b.dataset.v}.pdf`);
+  }));
+  el.querySelectorAll("[data-pptx]").forEach((b) => (b.onclick = () => download(`${P()}/estimates/${b.dataset.pptx}/slides.pptx`, `${S.st.project.name} v${b.dataset.v}.pptx`)));
   el.querySelectorAll("[data-xlsxd]").forEach((b) => (b.onclick = () => download(`${P()}/estimates/${b.dataset.xlsxd}/export.xlsx?detail=1`, `${S.st.project.name} v${b.dataset.v} calculation detail.xlsx`)));
+}
+function roundHalf(v) { return v && v > 0 ? Math.ceil(v * 2 - 1e-9) / 2 : 0; }
+function roundedHeadcountByWeek(sch) {
+  return (sch.weeks || []).map((_, wi) => (sch.role_loading || []).reduce((sum, r) => sum + roundHalf(r.weekly_fte[wi]), 0));
 }
 function estimateView(e) {
   const r = e.result, s = r.summary, sch = r.schedule, c = r.cost, rg = r.range, eo = S.st.effort_only;
   const phases = [...new Set(r.tasks.map((t) => t.phase))];
+  const heads = roundedHeadcountByWeek(sch);
+  const peakHead = Math.max(0, ...heads);
+  const avgHead = heads.length ? roundHalf(heads.reduce((a, b) => a + b, 0) / heads.length) : roundHalf(sch.average_fte);
   return `
     <h3 style="margin:6px 0 12px">Version ${e.version} <span class="muted small">· engine ${esc(r.engine_version)} · model ${esc(r.model_version)}</span></h3>
     ${r.warnings.filter((w) => !(S.st.effort_only && w.includes("rate card"))).map((w) => `<div class="banner warn">${esc(w)}</div>`).join("")}
     <div class="kpis">
       <div class="kpi"><div class="label">Total effort</div><div class="value">${fmt(s.total)} PD</div><div class="sub">${eo ? "" : `Range ${fmt(rg.low)} to ${fmt(rg.high)} PD`}${r.effort_hours ? `${eo ? "" : " · "}${fmt(r.effort_hours, 0)} hours at ${fmt(r.hours_per_day, 0)} h/day` : ""}</div></div>
       <div class="kpi"><div class="label">Duration</div><div class="value">${fmt(sch.resolved_weeks)} wks</div><div class="sub">${sch.stretched ? `stretched from ${fmt(sch.reference_weeks)} wks` : `reference ${fmt(sch.reference_weeks)} wks`} · ${esc(sch.start_date)} to ${esc(sch.end_date)}</div></div>
-      <div class="kpi"><div class="label">Team</div><div class="value">${fmt(sch.average_fte, 1)} FTE</div><div class="sub">average · peak headcount ${fmt(Math.max(...sch.team_headcount_by_week), 2)}</div></div>
+      <div class="kpi"><div class="label">Team</div><div class="value">${avgHead} FTE</div><div class="sub">average · peak headcount ${peakHead}</div></div>
       ${eo ? `<div class="kpi"><div class="label">Tasks</div><div class="value">${r.task_count}</div><div class="sub">in ${phases.length} phases · ${c.roles.length} roles</div></div>` : `<div class="kpi"><div class="label">Total labour cost (${esc(c.currency)})</div><div class="value green">${fmt(c.total_cost, 0)}</div><div class="sub">${esc(!c.rate_card_region || c.rate_card_region === "Default" ? "default rate card" : c.rate_card_region + " rate card")}${c.is_placeholder ? " · placeholder" : ""}</div></div>`}
     </div>
     <div class="grid2">
@@ -554,20 +842,23 @@ document.addEventListener("change", (e) => {
 function tabPlan(el) {
   if (!S.estimate) { el.innerHTML = `<div class="card">No estimate yet.</div>`; return; }
   const sch = S.estimate.result.schedule, total = sch.resolved_working_days;
-  const ticks = []; const stepW = Math.max(1, Math.ceil(sch.weeks.length / 12));
-  sch.weeks.forEach((w, i) => { if (i % stepW === 0) ticks.push(`<span style="left:${(i * 5 / total) * 100}%">${esc(w.slice(5))}</span>`); });
-  const heat = (v) => { const a = Math.min(1, v / Math.max(1, ...sch.role_loading.map((r) => r.peak_fte))); return `background: rgba(47,91,211,${(0.08 + a * 0.6).toFixed(2)}); color:${a > 0.6 ? "#fff" : "inherit"}`; };
+  const ticks = []; const stepW = Math.max(1, Math.ceil(sch.weeks.length / 12)); const perWeek = sch.working_days_per_week || 5;
+  sch.weeks.forEach((_, i) => { if (i % stepW === 0) ticks.push(`<span style="left:${(i * perWeek / total) * 100}%">Week ${i + 1}</span>`); });
+  const fmtHalf = (v) => { const r = roundHalf(v); return r ? String(r) : ""; };
+  const headByWeek = roundedHeadcountByWeek(sch);
+  const heat = (v) => { const rv = roundHalf(v); const top = Math.max(1, ...sch.role_loading.map((r) => roundHalf(r.peak_fte))); const a = Math.min(1, rv / top); return `background: rgba(47,91,211,${(0.08 + a * 0.6).toFixed(2)}); color:${a > 0.6 ? "#fff" : "inherit"}`; };
   el.innerHTML = `
-    <div class="card"><div class="card-head"><h3>Phase plan</h3><span class="hint">${esc(sch.start_date)} to ${esc(sch.end_date)} · ${total} working days · phase overlap and calendar applied</span></div>
+    <div class="card"><div class="card-head"><h3>Phase plan</h3><span class="hint">${sch.weeks.length} weeks · ${total} working days · phase overlap and calendar applied</span></div>
       <div class="gantt"><div class="g-scale"><span></span><div class="g-ticks">${ticks.join("")}</div></div>
       ${sch.phases.map((p) => `<div class="g-row"><span>${esc(p.phase)} ${esc(p.name)} <span class="muted">(${fmt(p.effort_days)} PD)</span></span>
-        <div class="g-track"><div class="g-bar ${p.phase === "P18" ? "pm" : ""}" title="${esc(p.start_date)} to ${esc(p.end_date)}" style="left:${(p.start_day / total) * 100}%;width:${Math.max(0.6, ((p.end_day - p.start_day) / total) * 100)}%"></div></div></div>`).join("")}</div>
-      ${sch.holidays_in_window.length ? `<p class="hint">Holidays skipped: ${sch.holidays_in_window.map((h) => `${esc(h.date)} ${esc(h.name)}`).join(" · ")}</p>` : ""}
+        <div class="g-track"><div class="g-bar ${p.phase === "P18" ? "pm" : ""}" title="Week ${Math.floor(p.start_day / perWeek) + 1} to Week ${Math.max(1, Math.ceil(p.end_day / perWeek))}" style="left:${(p.start_day / total) * 100}%;width:${Math.max(0.6, ((p.end_day - p.start_day) / total) * 100)}%"></div></div></div>`).join("")}</div>
+      ${sch.holidays_in_window.length ? `<p class="hint">Holidays skipped: ${sch.holidays_in_window.map((h) => esc(h.name)).join(" · ")}</p>` : ""}
+      ${sch.weekend ? `<p class="hint">${esc(S.estimate.result.profile.geography)} calendar · no work on ${esc(sch.weekend.join(", ") || "no weekly rest day")} · leave and buffer ${fmt(sch.leave_and_buffer * 100)}% of working time${sch.leave_and_buffer_from === "project" ? "" : " (default)"}${sch.cover_days ? ` · ${fmt(sch.cover_days)} person-days of cover in the team size` : ""}</p>` : ""}
     </div>
     <div class="card"><div class="card-head"><h3>Resource loading (FTE per week)</h3>${sch.stretched ? `<span class="badge warn">Stretched: ${esc(sch.binding_constraints.join("; "))}</span>` : `<span class="badge ok">Feasible within caps</span>`}</div>
-      <div class="table-wrap"><table class="heat"><thead><tr><th>Role</th><th class="num">Peak</th>${sch.weeks.map((w) => `<th class="num">${esc(w.slice(5))}</th>`).join("")}</tr></thead><tbody>
-      ${sch.role_loading.map((r) => `<tr><td>${esc(r.title)}</td><td class="num"><b>${fmt(r.peak_fte, 2)}</b></td>${r.weekly_fte.map((v) => `<td class="num" style="${heat(v)}">${v ? fmt(v, 2) : ""}</td>`).join("")}</tr>`).join("")}
-      <tr><td><b>Team headcount</b> <span class="hint">(rounded up per role)</span></td><td></td>${sch.team_headcount_by_week.map((v) => `<td class="num"><b>${fmt(v, 2)}</b></td>`).join("")}</tr>
+      <div class="table-wrap"><table class="heat"><thead><tr><th>Role</th><th class="num">Peak</th>${sch.weeks.map((_, i) => `<th class="num" style="white-space:nowrap">Week ${i + 1}</th>`).join("")}</tr></thead><tbody>
+      ${sch.role_loading.map((r) => `<tr><td>${esc(r.title)}${r.flag === "NO TASKS" ? ` <span class="badge warn" title="No tasks are assigned to this role yet. Add a task or run Propose changes under Parameters & tasks.">no tasks yet</span>` : ""}</td><td class="num"><b>${fmtHalf(r.peak_fte)}</b></td>${r.weekly_fte.map((v) => `<td class="num" style="${heat(v)}">${fmtHalf(v)}</td>`).join("")}</tr>`).join("")}
+      <tr><td><b>Team headcount</b> <span class="hint">(rounded up per role)</span></td><td></td>${headByWeek.map((v) => `<td class="num"><b>${v ? String(v) : "0"}</b></td>`).join("")}</tr>
       </tbody></table></div></div>
     <div class="card"><h3>Roles and responsibilities</h3><table><thead><tr><th>Role</th><th class="num">Days</th><th>Responsibilities</th></tr></thead><tbody>
       ${S.estimate.result.roles.map((r) => `<tr><td>${esc(r.title)}</td><td class="num">${fmt(r.days)}</td><td class="small">${esc(r.responsibilities)}</td></tr>`).join("")}</tbody></table></div>
@@ -582,18 +873,26 @@ function dayCard() {
       <span class="spacer"></span><button class="btn" id="day-load">Show day by day</button></div>`;
     $("day-load").onclick = async () => {
       el.innerHTML = `<span class="busy"><span class="spin"></span>Loading...</span>`;
-      try { const r = await api("GET", `${P()}/estimates/${S.estimate.id}/day-tasks`); S.dayTasks = { id: S.estimate.id, rows: r.rows, week: 1 }; }
+      try { const r = await api("GET", `${P()}/estimates/${S.estimate.id}/day-tasks`); S.dayTasks = { id: S.estimate.id, rows: r.rows, cal: r.calendar, week: 1 }; S.dayGenerated = S.dayGenerated || {}; S.dayGenerated[S.estimate.id] = true; }
       catch (e) { toast(e.message, true); }
       dayCard();
     };
     return;
   }
-  const weeks = [...new Set(d.rows.map((r) => r.week))], rows = d.rows.filter((r) => r.week === d.week);
-  el.innerHTML = `<div class="card-head"><div><h3>Day-by-day tasks</h3><span class="hint">${d.rows.length} rows in all · weekends and public holidays are skipped</span></div>
+  const weeks = [...new Set(d.rows.map((r) => r.week))], rows = d.rows.filter((r) => r.week === d.week), cal = d.cal;
+  const inWeek = cal ? cal.holidays.filter((h) => rows.length && h.date >= rows[0].date && h.date <= rows[rows.length - 1].date) : [];
+  const perDay = {}; rows.forEach((r) => { perDay[r.day] = (perDay[r.day] || 0) + (r.people ?? r.effort); });
+  const dayNums = [...new Set(rows.map((r) => r.day))];
+  el.innerHTML = `<div class="card-head"><div><h3>Day-by-day tasks</h3><span class="hint">${d.rows.length} rows in all${cal ? ` · ${esc(cal.region)} calendar, ${weeks.length} weeks` : ""}</span></div>
       <select id="day-week" style="width:auto">${weeks.map((w) => `<option value="${w}" ${w === d.week ? "selected" : ""}>Week ${w}</option>`).join("")}</select></div>
-    <div class="table-wrap"><table class="small"><thead><tr><th>Date</th><th class="num">Day</th><th>Role</th><th>Task</th><th>Phase</th><th class="num">Effort that day (PD)</th><th class="num">Role total so far</th><th></th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td style="white-space:nowrap">${esc(r.date)}</td><td class="num">${r.day}</td><td>${esc(r.role_title)}</td><td><span class="mono">${esc(r.task_id)}</span> ${esc(r.task)}</td><td>${esc(r.phase)}</td>
-      <td class="num">${fmt(r.effort, 3)}</td><td class="num">${fmt(r.cumulative, 2)}</td><td class="small muted">${esc(r.note)}</td></tr>`).join("")}</tbody></table></div>`;
+    ${cal ? `<p class="hint">No work is planned on ${esc(cal.weekend.join(", ") || "no weekly rest day")} or on the region's public holidays (${cal.holidays.length} skipped in this plan${inWeek.length ? `; this week: ${inWeek.map((h) => esc(h.name)).join(", ")}` : ""}).
+      Leave and buffer: ${fmt(cal.leave_and_buffer_percent)}% of working time${cal.leave_and_buffer_from === "project" ? "" : " (default; set it in the delivery parameters)"}.
+      "Planned" includes the contingency reserve and management overhead; "People needed" allows for leave and buffer.</p>
+      ${cal.years_without_holidays.length ? `<div class="banner warn">Only fixed-date holidays are loaded for ${esc(cal.years_without_holidays.join(", "))} in ${esc(cal.region)}. The administrator adds that year's other holidays under Default settings.</div>` : ""}` : ""}
+    <div class="table-wrap"><table class="small"><thead><tr><th>Week</th><th class="num">Day</th><th>Role</th><th>Task</th><th>Phase</th><th class="num">Effort that day (PD)</th><th class="num">Planned (PD)</th><th class="num">People needed</th><th class="num">Role total so far</th><th></th></tr></thead><tbody>
+    ${rows.map((r, i) => `${i === 0 || rows[i - 1].day !== r.day ? `<tr><td colspan="10" style="background:var(--bg,#f6f7fb)"><b>Week ${r.week} · Day ${dayNums.indexOf(r.day) + 1}</b> <span class="muted">· ${fmt(perDay[r.day], 2)} people needed that day</span></td></tr>` : ""}
+      <tr><td style="white-space:nowrap">Week ${r.week}</td><td class="num">${r.day}</td><td>${esc(r.role_title)}</td><td><span class="mono">${esc(r.task_id)}</span> ${esc(r.task)}</td><td>${esc(r.phase)}</td>
+      <td class="num">${fmt(r.effort, 3)}</td><td class="num">${fmt(r.planned ?? r.effort, 3)}</td><td class="num">${fmt(r.people ?? r.effort, 3)}</td><td class="num">${fmt(r.cumulative, 2)}</td><td class="small muted">${esc(r.note)}</td></tr>`).join("")}</tbody></table></div>`;
   $("day-week").onchange = (e) => { d.week = Number(e.target.value); dayCard(); };
 }
 
@@ -696,6 +995,36 @@ function tabAI(el) {
   el.querySelectorAll("[data-ai-dom]").forEach((h) => (h.onclick = () => { open[h.dataset.aiDom] = !open[h.dataset.aiDom]; tabAI(el); }));
 }
 
+// ------------------------------------------------------------------ Non-AI workstream tab
+function tabNonAI(el) {
+  if (!S.estimate) { el.innerHTML = `<div class="card">No estimate yet.</div>`; return; }
+  const r = S.estimate.result, ws = r.non_ai_workstream, total = r.schedule.resolved_working_days;
+  if (!ws || !ws.domains.length) { el.innerHTML = `<div class="card">This estimate has no Non-AI delivery tasks.</div>`; return; }
+  const open = S.nonAiOpen || (S.nonAiOpen = {});
+  el.innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><div class="label">Non-AI effort</div><div class="value">${fmt(ws.effort_days)} <span class="small muted">PD</span></div><div class="sub">${Math.round(ws.share_of_delivery * 100)}% of delivery effort · ${ws.task_count} tasks</div></div>
+      <div class="kpi"><div class="label">With PM and contingency</div><div class="value">${fmt(ws.loaded_days)} <span class="small muted">PD</span></div><div class="sub">${fmt(ws.loaded_hours, 0)} hours · of ${fmt(ws.project_total)} PD project total</div></div>
+      <div class="kpi"><div class="label">Non-AI work runs</div><div class="value" style="font-size:19px">${esc(ws.start_date)}<br>${esc(ws.end_date)}</div><div class="sub">version ${S.estimate.version} of the estimate</div></div>
+      <div class="kpi"><div class="label">Average Non-AI team</div><div class="value">${fmt(ws.average_people, 2)}</div><div class="sub">people across the Non-AI window</div></div>
+    </div>
+    <div class="card"><div class="card-head"><h3>Non-AI plan by domain</h3><span class="hint">Click a domain below for its tasks</span></div>
+      <div class="gantt">${ws.domains.map((d) => `<div class="g-row"><span>${esc(d.name)} <span class="muted">(${fmt(d.effort_days)} PD)</span></span>
+        <div class="g-track"><div class="g-bar" title="${esc(d.start_date)} to ${esc(d.end_date)}" style="left:${(d.start_day / total) * 100}%;width:${Math.max(0.6, ((d.end_day - d.start_day) / total) * 100)}%"></div></div></div>`).join("")}</div>
+      <p class="hint">The Non-AI workstream covers all delivery tasks outside the AI workstream (discovery, architecture, data pipelines, application/APIs/UI, integrations, security, QA, deployment and documentation). AI + Non-AI = 100% of delivery effort.</p></div>
+    ${ws.domains.map((d) => `<div class="card"><div class="card-head" data-nonai-dom="${d.key}" style="cursor:pointer"><h3>${open[d.key] ? "▾" : "▸"} ${esc(d.name)}</h3>
+        <span class="hint">${fmt(d.effort_days)} PD (${Math.round(d.share_of_non_ai * 100)}% of Non-AI effort) · ${esc(d.start_date)} to ${esc(d.end_date)} · about ${fmt(d.average_people, 2)} people · ${d.roles.map((x) => `${esc(x.role)} ${fmt(x.days)}`).join(", ")}</span></div>
+      <p class="small"><b>Outcome:</b> ${esc(d.outcome)}</p>
+      ${open[d.key] ? `<div class="table-wrap"><table><thead><tr><th>Task</th><th>Lead</th><th>Support</th><th class="num">PD</th><th class="num">Hours</th></tr></thead><tbody>
+        ${d.tasks.map((t) => `<tr><td>${esc(t.task_id || "")} ${esc(t.task)}${t.source !== "Library" ? ` <span class="badge">added for this project</span>` : ""}</td><td>${esc(t.primary_role)}</td><td class="small">${esc(t.support_roles.join(", "))}</td>
+          <td class="num"><b>${fmt(t.effort_days)}</b></td><td class="num">${fmt(t.effort_hours, 0)}</td></tr>`).join("")}</tbody></table></div>` : ""}</div>`).join("")}
+    <div class="card"><h3>Non-AI team</h3><table><thead><tr><th>Role</th><th class="num">Task days</th><th class="num">With PM and contingency</th><th></th></tr></thead><tbody>
+      ${ws.roles.map((x) => `<tr><td>${esc(x.title)}</td><td class="num">${fmt(x.days)}</td><td class="num">${fmt(x.loaded_days)}</td><td class="small muted">${x.lead ? "core delivery role" : "supports Non-AI tasks"}</td></tr>`).join("")}</tbody></table></div>
+    <div class="card"><h3>Non-AI milestones</h3><table><thead><tr><th>Date</th><th>Milestone</th><th>What is in place</th></tr></thead><tbody>
+      ${ws.milestones.map((x) => `<tr><td style="white-space:nowrap">${esc(x.date)}</td><td>${esc(x.name)}</td><td class="small">${esc(x.outcome)}</td></tr>`).join("")}</tbody></table></div>`;
+  el.querySelectorAll("[data-nonai-dom]").forEach((h) => (h.onclick = () => { open[h.dataset.nonaiDom] = !open[h.dataset.nonaiDom]; tabNonAI(el); }));
+}
+
 // ------------------------------------------------------------------ questions and assumptions (step 2)
 const ASM_ORIGIN = { document: "Stated in the client's material", clarification: "Unanswered question", closure: "Gap in the material", manual: "Added by you" };
 function paramInput(f) {
@@ -747,7 +1076,7 @@ function tabQuestions(el) {
       </tbody></table></details></div>` : ""}
     ${workbookCard()}`;
   const fname = (ext) => `${st.project.name} - open questions.${ext}`;
-  el.querySelectorAll("[data-go-est]").forEach((b) => (b.onclick = () => goTab("estimate", "summary")));
+  el.querySelectorAll("[data-go-est]").forEach((b) => (b.onclick = () => goTab("estimate", "parameters")));
   el.querySelectorAll("[data-docx]").forEach((b) => (b.onclick = () => download(`${P()}/client-questions.docx`, fname("docx"))));
   el.querySelectorAll("[data-xls]").forEach((b) => (b.onclick = () => download(`${P()}/open-questions.xlsx`, fname("xlsx"))));
   S.draft = S.draft || {};
@@ -977,7 +1306,7 @@ async function renderAdmin(m) {
   try { [llmCfg, model] = await Promise.all([api("GET", "/api/admin/simulated-ai"), api("GET", "/api/admin/model")]); }
   catch (e) { $("adm").textContent = e.message; return; }
   const cfg = model.config, rc = model.rate_card;
-  const TIME = [["hours_per_day", "Working hours per day"], ["working_days_per_week", "Working days per week"], ["productive_utilisation", "Productive share of working time (1 = all)"], ["leave_and_buffer", "Leave and buffer (fraction)"]];
+  const TIME = [["hours_per_day", "Working hours per day"], ["working_days_per_week", "Working days per week"], ["productive_utilisation", "Productive share of working time (1 = all)"], ["leave_and_buffer", "Default leave and buffer (fraction; a project can set its own)"]];
   const CFG = [["contingency", "Contingency (fraction)"], ["pm_overhead", "PM overhead (fraction)"], ["phase_overlap", "Phase overlap (0 = waterfall)"],
     ["max_fte_per_role", "Max FTE per role"],
     ["max_ramp_per_week", "Max team ramp per week"], ["min_fte_granularity", "FTE granularity"], ["confidence_threshold", "Clarification confidence threshold"],
@@ -988,6 +1317,8 @@ async function renderAdmin(m) {
     <div class="card"><div class="card-head"><h3>Public holidays by region</h3><span class="hint">An estimate skips the holidays of the project's delivery location</span></div>
       <div class="row" style="gap:14px;align-items:flex-end;margin-bottom:10px"><label style="min-width:280px">Region<select id="hol-region">${Object.keys(model.calendars).map((g) => `<option>${esc(g)}</option>`).join("")}</select></label>
         <label style="min-width:220px">Add a region<input id="hol-new" placeholder="e.g. Germany"></label><button class="btn" id="hol-add">Add</button></div>
+      <div style="margin-bottom:10px"><span class="hint">Days off each week in this region (no work is planned on them)</span>
+        <div class="row" style="gap:14px;margin-top:4px">${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((n, i) => `<label class="row" style="flex-direction:row;gap:5px"><input type="checkbox" data-wk="${i}" style="width:auto">${n}</label>`).join("")}</div></div>
       <label>Holidays, one per line: date (YYYY-MM-DD), a space, then the name<textarea id="hol-text" rows="9" class="mono"></textarea></label>
       <p class="hint">Saved with the button "Save settings" below.</p></div>
     <div class="card row"><div><b>Simulated AI for sample projects</b> <span class="pill ${llmCfg.simulated_enabled ? "sim" : "bad"}">${llmCfg.simulated_enabled ? "on" : "off"}</span>
@@ -1016,9 +1347,15 @@ async function renderAdmin(m) {
   const holStore = () => {
     const out = [], bad = [];
     $("hol-text").value.split("\n").map((l) => l.trim()).filter(Boolean).forEach((l) => { const mm = l.match(/^(\d{4}-\d{2}-\d{2})\s+(.+)$/); if (mm) out.push({ date: mm[1], name: mm[2].trim() }); else bad.push(l); });
-    cals[hreg].holidays = out.sort((a, b) => a.date.localeCompare(b.date)); return bad;
+    cals[hreg].holidays = out.sort((a, b) => a.date.localeCompare(b.date));
+    const off = wkBoxes().filter((b) => b.checked).map((b) => Number(b.dataset.wk));
+    if (off.length < 7 && (cals[hreg].weekend || off.join() !== wkDefault().join())) cals[hreg].weekend = off;   // kept only once it differs from the standard week
+    return bad;
   };
-  const holShow = () => { $("hol-region").value = hreg; $("hol-text").value = (cals[hreg].holidays || []).map((h) => `${h.date} ${h.name}`).join("\n"); };
+  const wkBoxes = () => [...document.querySelectorAll("[data-wk]")];
+  const wkDefault = () => { const n = Number(cfg.working_days_per_week) || 5; return [0, 1, 2, 3, 4, 5, 6].filter((i) => i >= n); };
+  const holShow = () => { $("hol-region").value = hreg; $("hol-text").value = (cals[hreg].holidays || []).map((h) => `${h.date} ${h.name}`).join("\n");
+    const off = cals[hreg].weekend || wkDefault(); wkBoxes().forEach((b) => (b.checked = off.includes(Number(b.dataset.wk)))); };
   holShow();
   $("hol-region").onchange = () => { const bad = holStore(); if (bad.length) toast(`Not understood and left out: ${bad[0]}`, true); hreg = S.holRegion = $("hol-region").value; holShow(); };
   $("hol-add").onclick = () => { const n = $("hol-new").value.trim(); if (n.length < 2 || cals[n]) return toast("Give a new region name.", true);

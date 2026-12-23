@@ -73,6 +73,13 @@ def validate(m: Dict[str, Any]) -> List[str]:
             errs.append(f"config.{k} must be a number")
     if not errs and float(c["working_days_per_week"]) != int(float(c["working_days_per_week"])):
         errs.append("config.working_days_per_week must be a whole number")
+    for geo, cal in (m.get("calendars") or {}).items():
+        w = (cal or {}).get("weekend")
+        if w is None:
+            continue
+        if (not isinstance(w, list) or any(not isinstance(x, int) or isinstance(x, bool) or not 0 <= x <= 6 for x in w)
+                or len(set(w)) > 6):
+            errs.append(f"calendar {geo}: weekend must list days of the week as numbers 0 (Monday) to 6 (Sunday), leaving at least one working day")
     cards = m.get("rate_cards") or {}
     if not isinstance(cards, dict):
         errs.append("rate_cards must be an object keyed by delivery location")

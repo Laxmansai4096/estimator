@@ -55,3 +55,24 @@ Click **Save settings**. Settings apply to new estimates. Existing versions keep
 - Back up regularly: `python scripts/backup_data.py` writes one zip of the database, the project folders (uploaded documents and saved estimates) and settings to `backups/`. It is safe to run while the application is in use. The zip holds client documents and the AI keys, so store it carefully.
 - Formulas are not shown in the application. They are in `notes/Estimation_Formulas.md` (rebuild with `python scripts/build_formula_notes.py` after changing settings). For one estimate's line-by-line factors, use **Calculation detail** next to its Excel button (Admin only).
 - Give new architects `docs/Architect_Guide.md`.
+
+## Region calendars: days off and public holidays
+
+Under Default settings, "Public holidays by region":
+
+- **Days off each week.** Tick the days nobody works in the selected region (for example Friday and Saturday). A region you have not changed uses the standard week from "Working days per week".
+- **Holidays.** One per line: the date, a space, the name. Enter each year's festival dates; without them the plan only skips fixed-date holidays and the estimate says so.
+- **Default leave and buffer** (Working time card) is used by any project that has not set its own figure.
+
+Changes apply to estimates generated after you save. Existing estimates keep the calendar they were made with.
+
+## Logos on the estimate slides
+
+The PowerPoint file of an estimate puts the TCS logo at the left of the footer and the Tata logo at the right, when it
+finds the logo files. Put the official files in the folder `estimator_data/branding/` with these names (`.png`, `.jpg`
+or `.jpeg`):
+
+- `tcs_black` and `tata_black` for slides with a light background
+- `tcs_white` and `tata_white` for slides with a dark background
+
+A logo whose file is missing is left out; nothing is drawn in its place.

@@ -436,6 +436,24 @@ def delete_project(s: Scope) -> None:
     shutil.rmtree(folder, ignore_errors=True)
 
 
+def delete_client(user: Dict[str, Any], client_id: str) -> None:
+    import shutil
+    with _lock, db() as c:
+        cl = c.execute("SELECT name FROM clients WHERE id=?", (client_id,)).fetchone()
+        if not cl:
+            raise NotFound("Client not found")
+        if not _can_access_client(c, user, client_id):
+            raise AccessDenied("You do not have access to this client")
+        folder = _named(DATA_DIR / "projects", cl["name"], client_id)
+        for t in PROJECT_TABLES:
+            c.execute(f"DELETE FROM {t} WHERE client_id=?", (client_id,))
+        c.execute("DELETE FROM projects WHERE client_id=?", (client_id,))
+        c.execute("DELETE FROM client_members WHERE client_id=?", (client_id,))
+        c.execute("DELETE FROM clients WHERE id=?", (client_id,))
+        _audit(c, client_id, "", user["id"], "client.delete", cl["name"])
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 # --------------------------------------------------------------------------- generic scoped helpers
 def _insert(table: str, s: Scope, row: Dict[str, Any]) -> str:
     row = dict(row)

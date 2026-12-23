@@ -129,3 +129,35 @@ You can also download both from the Estimate step.
 | "Choose an AI provider" at the top of the page | The AI provider page in the sidebar. |
 | Working hours, public holidays, day rates, contingency | Your administrator, under Default settings. They apply to new estimates only. |
 | How a number was calculated | Your administrator has the calculation notes and can export the calculation detail for any estimate. |
+
+## Leave, buffer and the day-by-day plan
+
+- **Leave and buffer (%)** is a delivery parameter on the Parameters & tasks page. It is the share of working time the plan holds back for leave, sickness and unforeseen delays. It does not change the effort; it raises the number of people needed for the same dates.
+- The application asks for it as an open question after the automatic check. If you let it be assumed, the organisation's default is used, or 10% when no default is set.
+- An estimate with no buffer shows a warning.
+- **Day-by-day tasks** (Plan & team) follows the calendar of the delivery geography: no work on that region's days off each week or on its public holidays. Each row shows the task's effort that day, the planned figure including the contingency reserve, and the people needed after leave and buffer. Management overhead has its own row each day. The Excel sheet "Day-wise tasks" has the same columns.
+- Holidays and days off come from the data the administrator keeps. After the administrator changes them, generate the estimate again to re-plan.
+
+## Estimate slides for the solution pack (PowerPoint)
+
+Every estimate version also gives a PowerPoint file. Use **⬇ PowerPoint** next to the Excel and PDF buttons, or take
+`Estimate_v<number>.pptx` from the project's output folder. It holds the estimate slides of the solution pack:
+
+- the estimate at a glance, phase-wise estimates, and effort and labour cost by role
+- role against week resource loading
+- why the estimate is the size it is, and the task breakdown with the reason for each task
+- what each role does day by day, one slide for each week
+- the bill of materials, when the project has one
+- the dependencies, prerequisites and assumptions behind the estimate
+
+Things to know:
+
+- Labour cost on the slides uses one blended rate of USD 30 an hour for every role. The slides show it even when cost
+  is switched off elsewhere in the application.
+- Roles appear under the pack's names: ML Engineer (fine-tuning and model adaptation work), AI Engineer, Fullstack
+  Developer, UI Developer, Data Engineer, Cloud Engineer (MLOps, security and platform work) and Responsible AI
+  Specialist. Other roles keep their own title.
+- Every slide has presenter notes, the footer line "client × TCS | project | TCS Confidential" and its number at the
+  top right.
+- The slides cover the estimate only. The rest of the solution pack (architecture, process flows, screens and so on) is
+  not produced here.

@@ -71,6 +71,8 @@ PROFILE_FIELDS: Dict[str, Dict[str, Any]] = {
                  'material says the system is isolated from the internet, on-premises only, sovereign or classified.',
                  "type": "select", "required": True},
     "ha_dr": {"label": "HA / DR tier", "type": "select", "required": False},
+    "leave_buffer": {"label": "Leave and buffer (%)", "hint": 'percentage of working time the plan holds back for leave, sickness and '
+                     'unforeseen delays; fill ONLY when the material or an answer states it', "type": "number", "required": False},
     "usecases": {"label": "Distinct use cases / capabilities", "hint": 'number of distinct use cases or business capabilities in scope', "type": "number", "required": True},
     "personas": {"label": "User personas", "hint": 'number of distinct kinds of user (roles), not the number of people', "type": "number", "required": True},
     "integrations": {"label": "System integrations", "hint": 'number of other systems the solution connects to', "type": "number", "required": True},
@@ -332,12 +334,43 @@ def coerce_profile_value(model, field: str, value: Any) -> Any:
     if spec is None or value in (None, ""):
         return None
     if spec["type"] == "number":
-        return _coerce_number(field, value)
+        n = _coerce_number(field, value)
+        if field == "leave_buffer" and n is not None and not 0 <= n <= MAX_LEAVE_BUFFER:
+            return None   # a percentage of working time; more than half is not a plan
+        return n
     if spec["type"] == "date":
         return _coerce_date(value)
     if spec["type"] == "select":
         return _coerce_select(field, value, profile_options(model).get(field, []))
     return str(value).strip()
+
+
+MAX_LEAVE_BUFFER = 50
+TYPICAL_LEAVE_BUFFER = 10   # per cent, proposed when the organisation has set no default of its own
+LEAVE_BUFFER_QUESTION = ("What buffer should the plan keep for leave, sickness and unforeseen delays, as a percentage of "
+                         "working time?")
+
+
+def ask_leave_buffer(s: store.Scope) -> bool:
+    """Ask once, as an open question, how much of the team's time the plan should hold back. Every plan needs the figure
+    and no client document states it, so it is asked plainly and not left to the AI. Not asked when the figure is already
+    set, or when the parameters came from a workbook (its own planning figures apply)."""
+    prof = store.get_project(s)["profile"] or {}
+    if prof.get("leave_buffer") or any((v or {}).get("source") == "workbook" for v in prof.values()):
+        return False
+    req = next((r for r in store.list_requirements(s) if r["kind"] == "profile"), None)
+    if req is None or any(q["dimension"] == "leave_buffer" for q in store.list_client_questions(s)):
+        return False
+    default = round(float(model_store.get_model()["config"]["leave_and_buffer"]) * 100, 1)
+    assume = (f"{default:g}% of working time (the organisation's default)" if default > 0
+              else f"{TYPICAL_LEAVE_BUFFER}% of working time (a typical allowance; the organisation has set no default)")
+    store.add_client_question(s, req["id"], "leave_buffer", LEAVE_BUFFER_QUESTION, "internal_team",
+                              why="People take leave and fall ill, and things overrun. The plan needs more people for the same dates "
+                                  "to allow for it; the effort itself does not change.",
+                              options=["0%", "5%", "10%", "15%", "20%"], assumption_if_unknown=assume)
+    store.add_turn(s, req["id"], "system", f"Filed as an open question for: {store.QUESTION_OWNERS['internal_team']}.",
+                   {"dimension": "leave_buffer", "owner": "internal_team"})
+    return True
 
 
 COUNT_SUBJECT = {"usecases": ("use case", "capabilit"), "personas": ("persona", "user", "role", "group"),
@@ -572,6 +605,7 @@ def analyze(s: store.Scope) -> Dict[str, Any]:
             set_profile_value(s, field, item["value"], "workbook", item["evidence"])
 
     fields_desc = {f: {"label": v["label"], "means": v.get("hint"), "options": profile_options(model).get(f)} for f, v in PROFILE_FIELDS.items()}
+    roles_line = _selected_roles_line(s, model)
     all_chunks = split_material(material)
     chunks = all_chunks[:MAX_PARTS]
     unread = sum(len(c) for c in all_chunks[MAX_PARTS:])
@@ -579,6 +613,7 @@ def analyze(s: store.Scope) -> Dict[str, Any]:
     for n, chunk in enumerate(chunks, 1):
         out = llm.call_json(ANALYZE_SYSTEM, f"""Client: {store.client_name(s)}
 Project: {p['name']}
+{roles_line}
 Part {n} of {len(chunks)} of the client material:
 {llm.wrap('client_material', chunk)}
 
@@ -762,6 +797,40 @@ acceptance clear; nfr not_applicable; integration partial - gap "how to connect 
 authentication) is not stated" - and the one question asks exactly that, owner client_it."""
 
 
+def _effective_roles(s: store.Scope, model=None) -> Dict[str, Dict[str, Any]]:
+    model = model or model_store.get_model()
+    prof = store.get_project(s)["profile"] or {}
+    roles = dict(model["roles"])
+    for r in ((prof.get("_custom_roles") or {}).get("value") or []):
+        if isinstance(r, dict) and r.get("code") and r.get("title") and r["code"] not in roles:
+            roles[r["code"]] = {"title": r["title"], "responsibilities": r.get("responsibilities", "")}
+    return roles
+
+
+def _selected_roles_line(s: store.Scope, model=None) -> str:
+    all_roles = _effective_roles(s, model)
+    prof = store.get_project(s)["profile"] or {}
+    excluded = {r for r in ((prof.get("_excluded_roles") or {}).get("value") or []) if r in all_roles}
+    included = {k: v["title"] for k, v in all_roles.items() if k not in excluded}
+    if not excluded:
+        return f"SELECTED ROLES FOR THIS ESTIMATE: {json.dumps(included)}"
+    excl_map = {k: all_roles[k]["title"] for k in sorted(excluded)}
+    return (f"SELECTED ROLES FOR THIS ESTIMATE (only include work for these roles): {json.dumps(included)}\n"
+            f"EXCLUDED ROLES (DO NOT USE — do not assume or propose work for these roles): {json.dumps(excl_map)}")
+
+
+def _selected_phases_line(s: store.Scope, model=None) -> str:
+    model = model or model_store.get_model()
+    prof = store.get_project(s)["profile"] or {}
+    excluded = {ph for ph in ((prof.get("_excluded_phases") or {}).get("value") or []) if ph in model["phases"]}
+    included = {k: v["name"] for k, v in model["phases"].items() if k not in excluded}
+    if not excluded:
+        return ""
+    excl_map = {k: model["phases"][k]["name"] for k in sorted(excluded)}
+    return (f"\nSELECTED PHASES FOR THIS ESTIMATE (focus ONLY on these phases): {json.dumps(included)}\n"
+            f"EXCLUDED PHASES (DO NOT USE — do not propose tasks in these phases): {json.dumps(excl_map)}")
+
+
 def _context_block(s: store.Scope, req: Dict[str, Any]) -> str:
     p = store.get_project(s)
     prof = p["profile"] or {}
@@ -776,6 +845,7 @@ def _context_block(s: store.Scope, req: Dict[str, Any]) -> str:
     known = {k: v["value"] for k, v in prof.items() if not k.startswith("_")}
     assumptions = [a["text"] for a in store.list_assumptions(s) if a["status"] != "rejected"]
     return (f"PROJECT SUMMARY: {summary}\nKNOWN DELIVERY PARAMETERS: {json.dumps(known)}\n"
+            f"{_selected_roles_line(s)}{_selected_phases_line(s)}\n"
             f"OTHER REQUIREMENTS:\n{other}\nPROJECT ASSUMPTIONS:\n" + "\n".join(f"- {a}" for a in assumptions[-40:]) +
             "\nANSWERS GIVEN ON OTHER REQUIREMENTS (most recent last):\n" +
             llm.wrap("architect_answer", "\n".join(answers[-30:])))
@@ -1356,6 +1426,7 @@ def auto_pass(s: store.Scope) -> Dict[str, Any]:
         done = not any(r["status"] in ("open", "deferred") for r in reqs)
         assumed = 0
         if done:
+            ask_leave_buffer(s)
             for r in reqs:   # nothing left to ask on these: the remaining gaps become stated assumptions
                 if r["status"] == "needs_decision" and r["kind"] != "profile":
                     close_with_assumptions_unlocked(s, r["id"])
@@ -1668,7 +1739,9 @@ TAILOR_SYSTEM = """You are a principal solution architect tailoring a standard e
 Propose (a) solution-specific tasks the library does not cover and (b) library tasks that do not apply. Base days must be
 for a PRODUCTION GRADE build of a medium-complexity solution - the engine scales them by tier, drivers and complexity,
 so do not pre-scale. Be conservative: add only work that is clearly implied by the clarified requirements, and do not
-duplicate library tasks. Reference the requirement refs that justify each change."""
+duplicate library tasks. Reference the requirement refs that justify each change.
+Assign every proposed task's primary_role and support_roles ONLY from the included ROLES provided. Do not propose tasks
+for excluded roles, and do not rely on excluded roles to deliver any task."""
 
 
 def propose_tailoring(s: store.Scope) -> Dict[str, Any]:
@@ -1676,14 +1749,30 @@ def propose_tailoring(s: store.Scope) -> Dict[str, Any]:
     reqs = [r for r in store.list_requirements(s) if r["kind"] != "profile" and r["priority"] != "Won't"]
     if not reqs:
         raise ValueError("Analyse requirements first.")
+    prof = store.get_project(s)["profile"] or {}
+    all_roles = _effective_roles(s, model)
+    excluded_roles = {r for r in ((prof.get("_excluded_roles") or {}).get("value") or []) if r in all_roles}
+    included_roles = {k: v for k, v in all_roles.items() if k not in excluded_roles}
+    if not included_roles:
+        raise ValueError("At least one role must remain included before tailoring tasks.")
+    excluded_phases = {ph for ph in ((prof.get("_excluded_phases") or {}).get("value") or []) if ph in model["phases"]}
+    included_phases = {k: v for k, v in model["phases"].items() if k not in excluded_phases}
+    if not included_phases:
+        raise ValueError("At least one phase must remain included before tailoring tasks.")
     domain = profile_values(s).get("domain") or "AI / GenAI"
     from .engine import task_applies
     lib = [f"{t['task_id']} {t['phase']} {t['primary_role']} {t['base_days']}d {t['task']}" for t in model["tasks"]
-           if task_applies(t["applies_to"], domain)]
+           if task_applies(t["applies_to"], domain) and t["primary_role"] in included_roles and t["phase"] in included_phases]
     req_txt = "\n".join(f"{r['ref']} [{r['category']}/{r['priority']}] {r['title']}: {r['description'][:400]} | understanding: "
                         f"{((r['rubric'] or {}).get('_understanding') or {}).get('text', '')[:300]}" for r in reqs)
-    out = llm.call_json(TAILOR_SYSTEM, f"""PHASES: {json.dumps({k: v['name'] for k, v in model['phases'].items()})}
-ROLES: {json.dumps({k: v['title'] for k, v in model['roles'].items()})}
+    excl_line = (f"\nEXCLUDED ROLES (DO NOT USE — tasks for these roles are excluded from the estimate): "
+                 f"{json.dumps({k: all_roles[k]['title'] for k in sorted(excluded_roles)})}"
+                 if excluded_roles else "")
+    ph_excl_line = (f"\nEXCLUDED PHASES (DO NOT USE — propose tasks ONLY in included PHASES): "
+                    f"{json.dumps({k: model['phases'][k]['name'] for k in sorted(excluded_phases)})}"
+                    if excluded_phases else "")
+    out = llm.call_json(TAILOR_SYSTEM, f"""PHASES (included in this estimate — use ONLY these): {json.dumps({k: v['name'] for k, v in included_phases.items()})}{ph_excl_line}
+ROLES (included in this estimate — use ONLY these): {json.dumps({k: v['title'] for k, v in included_roles.items()})}{excl_line}
 SCALE DRIVERS: {json.dumps(list(model['scale_drivers']))}
 TASK LIBRARY:
 {chr(10).join(lib)}
@@ -1704,10 +1793,10 @@ Return JSON:
             bd = float(t.get("base_days", 0))
         except (TypeError, ValueError):
             continue
-        if t.get("phase") in model["phases"] and t.get("primary_role") in model["roles"] and 0.25 <= bd <= 40 and t.get("task"):
+        if t.get("phase") in included_phases and t.get("primary_role") in included_roles and 0.25 <= bd <= 40 and t.get("task"):
             add.append({"task_id": f"X{i:03d}", "phase": t["phase"], "task": str(t["task"])[:200],
                         "primary_role": t["primary_role"],
-                        "support_roles": [r for r in _listed(t.get("support_roles")) if r in model["roles"]],
+                        "support_roles": [r for r in _listed(t.get("support_roles")) if r in included_roles],
                         "base_days": bd, "scale_driver": t.get("scale_driver") if t.get("scale_driver") in model["scale_drivers"] else "NONE",
                         "uplift": t.get("uplift") if t.get("uplift") in ("SEC", "COMP") else "NONE",
                         "rationale": str(t.get("rationale", ""))[:400], "requirement_refs": _listed(t.get("requirement_refs")),

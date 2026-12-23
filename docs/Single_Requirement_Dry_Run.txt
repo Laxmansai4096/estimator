@@ -1,0 +1,451 @@
+================================================================================
+AI DELIVERY ESTIMATOR — COMPLETE SINGLE-REQUIREMENT DRY RUN & DATAFLOW TRACE
+================================================================================
+Codebase:  POC/estimator/
+Example:   Lumen Logistics — HR Policy Assistant (RAG Chatbot, MVP)
+Traced Requirement: REQ-003 "Enable hand-over to HR"
+================================================================================
+
+OVERVIEW: HOW FOLDERS AND FILES COLLABORATE
+--------------------------------------------------------------------------------
+1. estimator/static/     (index.html, app.js, styles.css)
+   Browser SPA. Sends HTTP/JSON calls for every button click.
+
+2. estimator/api.py
+   FastAPI entry point. Authenticates user, binds user AI settings via
+   ai_config.py, calls business logic, and writes final files to disk.
+
+3. estimator/store.py + estimator_data/
+   SQLite persistence (estimator.sqlite3) and per-project input/output folders
+   under estimator_data/projects/<Client>/<Project>/.
+
+4. estimator/documents.py
+   Extracts plain text from uploaded .pdf/.docx/.xlsx/.xlsm/.csv/.txt/.md/.json.
+
+5. estimator/requirements_engine.py + estimator/scoping.py
+   Decomposes text into REQ-000..N, detects solution capabilities/drivers,
+   verifies LLM quotes against raw text, scores 8 rubric dimensions in Python,
+   manages open questions/assumptions, and proposes task tailoring.
+
+6. estimator/llm.py -> estimator/ai_config.py -> estimator/ai_gateway.py
+   Single LLM gateway (llm.call_json). Wraps client text in <client_material>
+   tags with prompt-injection GUARD, temperature=0.0, json_mode=True, JSON repair
+   and 1 retry. (Or routes to estimator/harness/demo.py in Simulated AI mode.)
+
+7. estimator/engine.py + estimator/sizing.py + estimator/model_store.py
+   + estimator/data/default_model.json
+   100% deterministic math (0 LLM calls). Scales tasks, adds PM overhead and
+   contingency, computes uncertainty range, lays out working-day schedule,
+   calculates role costs, and computes 34 infrastructure sizing metrics.
+
+8. estimator/solution.py + estimator/exports.py + estimator/deck.py
+   Generates solution narrative/design/BoM (quantities from sizing.py) and
+   renders Estimate_vN.xlsx, Estimate_vN.pdf, Estimate_vN.pptx, and .docx.
+
+
+================================================================================
+THE SAMPLE INPUT BRIEF (pasted or uploaded at intake)
+================================================================================
+"HR Policy Assistant - project brief (Lumen Logistics)
+Background. Lumen Logistics has about 2,500 employees in India. HR receives
+around 300 policy questions a week by email...
+1. Document ingestion. Load about 400 HR policy PDF/Word docs from SharePoint.
+2. Question answering. Employees ask questions in English in a web chat on the
+   intranet and get grounded answers with document links within 10 seconds.
+3. Hand-over to HR. When the assistant cannot answer, the employee can raise a
+   ticket to the HR helpdesk from the chat, with the conversation attached.
+4. Feedback and reporting. Thumbs up/down and a weekly HR admin report.
+Constraints. Data stays in Azure Central India. Sign-in uses company SSO.
+Delivery. MVP planned over 10 weeks starting 1 March 2027, team in India.
+Three environments: development, test and production."
+
+Notice what is DELIBERATELY MISSING for item 3 (our traced requirement):
+- Which HR helpdesk system and integration method (REST API, email, etc.)?
+- Exact trigger rules for when the assistant "cannot answer"?
+- Measurable acceptance criteria for hand-over?
+
+
+================================================================================
+STEP 1: INTAKE & DOCUMENT UPLOAD (0 LLM calls)
+================================================================================
+[UI]      estimator/static/app.js
+          -> PUT  /api/clients/{cid}/projects/{pid}/intake
+          -> POST /api/clients/{cid}/projects/{pid}/documents
+
+[API]     estimator/api.py :: save_intake() & upload()
+          -> Calls estimator/documents.py :: extract(dest, name) if file uploaded
+          -> Saves raw file to:
+             estimator_data/projects/Lumen_Logistics_<id>/HR_Policy_<id>/input/
+
+[DB]      estimator/store.py :: update_project() / _insert("documents", ...)
+          -> Writes projects.intake_text and documents.text into
+             estimator_data/estimator.sqlite3
+
+
+================================================================================
+STEP 2: ANALYZE BRIEF -> CREATE REQ-003 (1 LLM call)
+================================================================================
+[UI]      estimator/static/app.js -> POST .../analyze
+
+[API]     estimator/api.py :: analyze(s)
+          -> Calls estimator/requirements_engine.py :: analyze(s)
+          -> Then calls next_step(s)
+
+[Logic]   estimator/requirements_engine.py :: analyze(s)
+          1. Loads intake_text + uploaded documents.
+          2. split_material(material) chunks into <=10 parts (60,000 chars each).
+          3. Calls llm.call_json(ANALYZE_SYSTEM, prompt, max_tokens=8000,
+                                 required=("requirements",))
+
+[LLM]     estimator/llm.py :: call_json() -> ai_gateway.py :: generate_text_ex()
+          System: ANALYZE_SYSTEM + GUARD + "Return ONLY one valid JSON object."
+          User:   <client_material> ...brief... </client_material>
+                  + 24 PROFILE_FIELDS definitions
+          Reply (excerpt for our requirement):
+          {
+            "project_summary": "MVP HR Policy Assistant chatbot...",
+            "requirements": [
+              ...
+              {
+                "title": "Enable hand-over to HR",
+                "description": "When the assistant cannot answer, employees can raise an HR helpdesk ticket from chat with the conversation attached.",
+                "category": "Functional",
+                "priority": "Must",
+                "source_quote": "When the assistant cannot answer, the employee can raise a ticket to the HR helpdesk from the chat, with the conversation attached."
+              },
+              ...
+            ],
+            "delivery_parameters": [
+              {"field": "tier", "value": "MVP", "evidence": "MVP planned over 10 weeks"},
+              {"field": "duration_weeks", "value": 10, "evidence": "MVP planned over 10 weeks"},
+              {"field": "start_date", "value": "2027-03-01", "evidence": "starting 1 March 2027"},
+              {"field": "geography", "value": "India", "evidence": "team in India"},
+              {"field": "docs", "value": 400, "evidence": "about 400 HR policy PDF/Word docs"},
+              {"field": "named_users", "value": 2500, "evidence": "about 2,500 employees"}
+            ]
+          }
+
+[Python Guardrails in requirements_engine.py]
+          1. verify_quote(quote, corpus): normalizes punctuation/numbers and checks
+             that REQ-003's source_quote literally appears in the brief ->
+             source_verified = 1.
+          2. count_supported() & sober_choice(): prevents LLM from inventing counts
+             or exaggerating security/compliance/complexity tiers.
+          3. named_environments(material): detects "development, test and production"
+             -> sets envs = 3 (source="document").
+          4. Prepends REQ-000 (kind="profile") + REQ-001..REQ-004.
+
+[DB]      store.py :: replace_requirements(s, records)
+          Row created for REQ-003 in SQLite `requirements` table:
+            ref             = "REQ-003"
+            title           = "Enable hand-over to HR"
+            category        = "Functional"
+            priority        = "Must"
+            kind            = "requirement"
+            source_verified = 1
+            status          = "open"
+            confidence      = 0.0
+            rubric_json     = "{}"
+            pending_json    = "{}"
+            rounds          = 0
+
+
+================================================================================
+STEP 3: SOLUTION SCOPING + AUTOMATIC CLARIFICATION OF REQ-003
+================================================================================
+[UI]      estimator/static/app.js polls POST .../clarify-auto until done=true
+
+[API]     estimator/api.py :: clarify_auto(s)
+          -> Calls estimator/requirements_engine.py :: auto_pass(s)
+
+[Parallel Execution in auto_pass(s)]
+          ThreadPoolExecutor runs up to AUTO_WORKERS = 6 jobs concurrently:
+          - Job A: detect_scope(s)          -> estimator/scoping.py :: detect()
+          - Job B: _auto_assess(s, REQ-000) -> assess_profile()
+          - Job C: _auto_assess(s, REQ-001..004) -> assess(s, req, extra=True)
+
+--- 3A. Solution Scoping (estimator/scoping.py) ---
+[LLM]     scoping.detect() -> llm.call_json(SCOPE_SYSTEM, ..., max_tokens=3000)
+          Returns:
+            solution_type: "Knowledge assistant or chatbot over documents (RAG)"
+            capabilities:
+              retrieval=true, documents=true, llm=true, conversation=true,
+              user_interface=true, integration=true,
+              fine_tuning=false, multi_language=false, predictive_ml=false,
+              computer_vision=false, speech=false, agents=false
+              (Note: chatbot handing over to a human/ticket is "integration",
+               NOT "agents", per SCOPE_SYSTEM rules.)
+            lists (all verified by verify_quote):
+              use_cases:    ["Answer HR policy questions", "Hand-over to HR helpdesk"] -> usecases=2
+              integrations: ["SharePoint", "HR helpdesk", "SSO"] -> integrations=3
+              data_sources: ["SharePoint"] -> datasources=1
+              personas:     ["Employees", "HR administrators"] -> personas=2
+              channels:     ["Web chat"] -> channels=1
+              languages:    ["English"] -> languages=1
+          suggested_domain(scope) sets domain = "AI / GenAI".
+
+--- 3B. Assessing REQ-003 (estimator/requirements_engine.py :: assess) ---
+          assess(s, req_003, extra=True) gathers:
+          - corpus       = build_corpus(s)
+          - excerpts     = source_excerpts(s, req_003)
+          - context      = _context_block(s, req_003)
+          - history      = _history(s, req_003) -> "(none yet)"
+          - assumed      = _assumed_dims(s, req_003.id) -> {}
+          - awaiting     = _awaiting_dims(s, req_003.id) -> []
+
+[LLM]     llm.call_json(ASSESS_SYSTEM, ..., max_tokens=3500)
+          Reply for REQ-003:
+          {
+            "understanding": "When the chatbot cannot answer an employee's question, the employee can open an HR helpdesk ticket directly from chat with the conversation attached.",
+            "dimensions": {
+              "outcome":     {"score": 1.0, "status": "clear", "evidence": ["Cut the HR helpdesk email volume for policy questions by 40%"], "gap": ""},
+              "scope":       {"score": 1.0, "status": "clear", "evidence": ["When the assistant cannot answer, the employee can raise a ticket to the HR helpdesk from the chat, with the conversation attached."], "gap": ""},
+              "inputs":      {"score": 1.0, "status": "clear", "evidence": ["with the conversation attached"], "gap": ""},
+              "logic":       {"score": 0.4, "status": "partial", "evidence": ["When the assistant cannot answer"], "gap": "Rules defining when the assistant cannot answer or offers hand-over are not specified."},
+              "outputs":     {"score": 1.0, "status": "clear", "evidence": ["raise a ticket to the HR helpdesk from the chat, with the conversation attached."], "gap": ""},
+              "integration": {"score": 0.4, "status": "partial", "evidence": ["raise a ticket to the HR helpdesk"], "gap": "Specific HR helpdesk system and integration method (API, email) are not named."},
+              "nfr":         {"score": 0.0, "status": "not_applicable", "evidence": [], "gap": ""},
+              "acceptance":  {"score": 0.0, "status": "missing", "evidence": [], "gap": "No acceptance criteria stated for ticket hand-over."}
+            },
+            "next_question": {
+              "dimension": "integration",
+              "question": "Which HR helpdesk system will tickets be created in, and how should the assistant connect to it?",
+              "why": "Integration method and target system drive API design and effort.",
+              "options": ["ServiceNow REST API", "Freshservice REST API", "Zendesk API", "Email to helpdesk"],
+              "assumption_if_unknown": "Generic REST API or email-based ticket creation with conversation attached.",
+              "owner": "client_it"
+            },
+            "more_questions": [
+              {
+                "dimension": "acceptance",
+                "question": "What acceptance criteria must the HR ticket hand-over meet before go-live?",
+                "why": "Defines QA test scope and sign-off.",
+                "options": ["20 end-to-end test tickets created with transcript", "UAT sign-off by HR team"],
+                "assumption_if_unknown": "Accepted when sample hand-overs create tickets with the full chat transcript attached.",
+                "owner": "client_business"
+              }
+            ],
+            "scope_items": {"integrations": ["HR helpdesk"], "data_sources": [], "personas": ["Employees"], "channels": ["Web chat"]}
+          }
+
+[Python Confidence Math: score() & gate() in requirements_engine.py]
+          Every quote is checked with verify_quote(q, corpus). Unverified quotes
+          are capped at 0.3. Verified "clear" gets max(raw, 0.96).
+          nfr = "not_applicable" -> excluded from denominator.
+
+            Dimension    Weight  Status     Verified?  Final Score  Weighted
+            ----------------------------------------------------------------
+            outcome       1.5    clear         Yes        1.00        1.50
+            scope         2.0    clear         Yes        1.00        2.00
+            inputs        1.5    clear         Yes        1.00        1.50
+            logic         2.0    partial       Yes        0.40        0.80
+            outputs       1.5    clear         Yes        1.00        1.50
+            integration   1.0    partial       Yes        0.40        0.40
+            nfr           1.0    not_applicable -         None      (excluded)
+            acceptance    1.5    missing       No         0.00        0.00
+            ----------------------------------------------------------------
+            Total applicable weight = 11.0     Weighted sum = 7.70
+
+            conf = 7.70 / 11.0 = 0.7000  (70.0%)
+            gate(): logic (0.4), integration (0.4), acceptance (0.0) are < 0.7
+                    (dimension_floor) -> marked below_floor=True.
+            Threshold is 0.95 -> REQ-003 is NOT clarified yet.
+
+[Auto-Parking: _park_all(s, req_003.id)]
+          Up to AUTO_QUESTIONS_PER_REQUIREMENT = 2 questions are filed into SQLite
+          `client_questions` table:
+            Q1: dim="integration", owner="client_it"       (status="open")
+            Q2: dim="acceptance",  owner="client_business" (status="open")
+          REQ-003 updated in `requirements`:
+            status="awaiting_client", confidence=0.70, rounds=1, pending={}
+          Note: "logic" (also partial) becomes an open gap; if REQ-003 has no
+          more questions asked or exceeds cap, close_with_assumptions_unlocked()
+          can convert remaining lesser gaps into assumptions later.
+
+          (Also at end of auto_pass: ask_leave_buffer() adds a question for
+           leave_buffer, and _cap_questions() keeps top 15 non-profile questions
+           by _question_weight() and converts lower-weight ones to assumptions.)
+
+
+================================================================================
+STEP 4: CLIENT ANSWERS COME BACK -> RE-ASSESS REQ-003
+================================================================================
+Suppose Client IT / Business sends an email reply:
+  "We use Freshservice. Tickets are created via Freshservice REST API using an
+   API key. Hand-over happens whenever the bot says it cannot answer or the user
+   clicks thumbs down. Accepted when 20 test hand-overs create Freshservice
+   tickets with full chat history attached."
+
+Option A (Pasted email -> LLM matching):
+[UI]      POST .../open-questions/match -> api.py :: match_answers()
+[Logic]   requirements_engine.py :: match_answers() -> llm.call_json(MATCH_SYSTEM)
+          Proposes matches for Q1 (integration) and Q2 (acceptance), verified
+          with verify_quote(..., strict=False). Nothing saved until confirmed.
+
+Option B (Architect confirms or types answers directly):
+[UI]      POST .../open-questions/answers -> api.py :: apply_answers()
+[Logic]   requirements_engine.py :: apply_answers() -> answer_client_question()
+          - Updates client_questions rows: status="answered", answer="...",
+            answer_source="reply" (or "typed" / "sheet").
+          - Appends "client" turns into `turns` table.
+          - Sets REQ-003 back to status="open" so it will be re-assessed.
+
+[Re-Assessment: POST .../clarify-auto -> assess(s, req_003)]
+          Now build_corpus(s) and _history(s, req_003) contain:
+            "Client answered: We use Freshservice. Tickets are created via
+             Freshservice REST API..."
+            "Client answered: Accepted when 20 test hand-overs..."
+          Note: If "logic" had no open question yet, the architect either answers
+          that follow-up or clicks "I don't know" / "Assume remaining" ->
+          assume_open_questions() logs an assumption in `assumptions` table and
+          calls _rescore_local() (0 LLM calls).
+
+[Python Re-Scoring of REQ-003 after answers / assumption]
+            Dimension    Weight  Status     Source/Quote               Score  Weighted
+            --------------------------------------------------------------------------
+            outcome       1.5    clear      Brief (verified)            1.00    1.50
+            scope         2.0    clear      Brief (verified)            1.00    2.00
+            inputs        1.5    clear      Brief (verified)            1.00    1.50
+            logic         2.0    clear/assm Answer or assumption        1.00    2.00
+            outputs       1.5    clear      Brief (verified)            1.00    1.50
+            integration   1.0    clear      Client answer (verified)    1.00    1.00
+            nfr           1.0    not_appl.  -                           None     -
+            acceptance    1.5    clear      Client answer (verified)    1.00    1.50
+            --------------------------------------------------------------------------
+            conf = 11.0 / 11.0 = 1.0000 (100.0%) >= 0.95, all >= 0.7
+
+          REQ-003 updated in SQLite `requirements`:
+            status="clarified", confidence=1.0, pending={}
+
+
+================================================================================
+STEP 5: TASK TAILORING FOR REQ-003 (1 LLM call, optional)
+================================================================================
+[UI]      POST .../tailoring -> PUT .../tailoring/accept
+[API]     estimator/api.py :: tailoring() -> tailoring_accept()
+[Logic]   requirements_engine.py :: propose_tailoring(s)
+          Sends active library tasks + all clarified requirements (including
+          REQ-003's description & _understanding) to TAILOR_SYSTEM (max_tokens=5000).
+
+[LLM]     Returns project-specific additions/removals, e.g. for REQ-003:
+          {
+            "add": [
+              {
+                "phase": "P10",
+                "task": "Freshservice REST API integration for ticket creation",
+                "primary_role": "SWE",
+                "support_roles": ["SA"],
+                "base_days": 5.0,
+                "scale_driver": "INTEGRATIONS",
+                "uplift": "NONE",
+                "rationale": "Raise Freshservice ticket with chat transcript on fallback",
+                "requirement_refs": ["REQ-003"]
+              }
+            ],
+            "remove": []
+          }
+          Stored in projects.tailoring_json with accepted=false until architect
+          clicks Accept (PUT /tailoring/accept -> accepted=true as task "X001").
+
+
+================================================================================
+STEP 6: DETERMINISTIC ESTIMATE, SCHEDULE & COST (0 LLM calls)
+================================================================================
+[UI]      POST .../estimates?quick=1 (or without quick=1 once all params set)
+[API]     estimator/api.py :: create_estimate()
+
+Suppose the architect confirmed remaining delivery parameters:
+  tier="MVP", duration_weeks=10, start_date="2027-03-01", geography="India",
+  domain="AI / GenAI", complexity="Low", compliance="Internal policy only",
+  security="Standard", ha_dr="None (single instance)", usecases=2, personas=2,
+  integrations=3, datasources=1, channels=1, languages=1, envs=3, components=6,
+  docs=400.
+
+--- 6A. Readiness Check (requirements_engine.py :: readiness) ---
+  - Checks all Must/Should requirements are in ("clarified",
+    "clarified_with_assumptions") and source_verified == 1.
+  - REQ-003 is "clarified" (confidence=1.0, source_verified=1) -> passes!
+  - avg_confidence across requirements feeds estimate_range().
+
+--- 6B. Task List Fitting (estimator/scoping.py :: plan) ---
+  - Uses _scope from Step 3A against model (estimator/data/default_model.json
+    or estimator_data/model.json via model_store.py):
+    * Keeps 98-task library items matching domain ("AI / GenAI").
+    * Excludes unused capability tasks: e.g., fine_tuning=false drops
+      T049 (6.0 base days), T050, T051; multi_language=false drops T057.
+    * Includes accepted tailoring task X001 (from REQ-003).
+
+--- 6C. Task Effort Calculation (estimator/engine.py :: build_tasks) ---
+  Formula (Excel half-up rounding via xround(..., 2)):
+    effort_days = xround(base_days * phase_factor * scale_factor
+                         * uplift_mult * complexity_mult, 2)
+  where:
+    scale_factor = max(0.5, 1 + elasticity * (qty / baseline - 1))
+
+  Example rows:
+  1. X001 ("Freshservice REST API integration...", tied to REQ-003):
+       base_days       = 5.0
+       phase_factor    = 0.75   (P10 at MVP)
+       scale_factor    = 1.325  (INTEGRATIONS: qty=3, baseline=2.0, elast=0.65
+                                 -> 1 + 0.65 * (3/2 - 1) = 1.325)
+       uplift_mult     = 1.0    (NONE)
+       complexity_mult = 0.85   (Low)
+       effort_days     = xround(5.0 * 0.75 * 1.325 * 1.0 * 0.85, 2)
+                       = xround(4.2234375, 2) = 4.22 person-days
+
+  2. T035 ("Embedding pipeline build, batch and incremental"):
+       base_days=5.0, P06 MVP=0.85, scale_driver=NONE (1.0), Low=0.85
+       effort_days = xround(5.0 * 0.85 * 1.0 * 1.0 * 0.85, 2) = 3.61 days
+
+  3. T049 ("Fine-tuning / adaptation feasibility...", dropped by scoping.plan):
+       excluded = True -> effort_days = 0.00 days
+
+--- 6D. Summary, Range, Schedule & Cost (estimator/engine.py) ---
+  - summarise_effort():
+      delivery    = sum(effort_days where phase != P18)
+      pm_tasks    = sum(effort_days where phase == P18)
+      pm_overhead = delivery * 0.12
+      contingency = (delivery + pm_tasks + pm_overhead) * 0.10
+      total       = delivery + pm_tasks + pm_overhead + contingency
+  - estimate_range():
+      low  = total * (1 - 0.05)
+      high = total * (1 + min(0.35, 0.10 + 0.015 * n_assumptions_or_open
+                              + 0.5 * (1 - avg_confidence)))
+  - build_schedule():
+      Lays phases P01..P17 across India working days starting 2027-03-01
+      (phase_overlap=0.5), skips weekends and Indian holidays in model.json,
+      applies leave_buffer, and checks max_fte_per_role (20) & max_ramp (80).
+      So X001's 4.22 days (plus pro-rata contingency) sit on role "SWE" across
+      the P10 calendar window.
+  - costing() & ai_workstream():
+      Multiplies role days by rate card; groups AI tasks into 8 AI domains.
+
+--- 6E. Save Snapshot & Render Files ---
+  - store.add_estimate() saves inputs + full model snapshot + result in SQLite.
+  - api.py :: _write_outputs() calls:
+      * estimator/exports.py :: estimate_workbook() -> Estimate_v1.xlsx
+      * estimator/exports.py :: estimate_pdf()      -> Estimate_v1.pdf
+      * estimator/deck.py    :: estimate_deck()     -> Estimate_v1.pptx
+    Written to:
+      estimator_data/projects/Lumen_Logistics_<id>/HR_Policy_<id>/output/
+
+
+================================================================================
+STEP 7: SOLUTION DESIGN, SIZING & BILL OF MATERIALS (2 LLM calls + Math)
+================================================================================
+[UI]      POST .../solution/generate
+[API]     estimator/api.py :: generate_solution() -> estimator/solution.py :: generate()
+
+1. LLM Call (SOLUTION_SYSTEM, max_tokens=14000):
+   Writes 14 architecture sections (citing "REQ-003" in Integration approach,
+   Data flow, etc.) and 4-8 components (e.g., "C004 HR Helpdesk Connector").
+2. LLM Call (BOM_SYSTEM, max_tokens=7000):
+   Lists procurement items across 14 categories, naming a `sizing_metric`
+   (e.g., "Total tokens per month", "Searchable index total",
+   "Total instances all environments") — NEVER a quantity.
+3. Deterministic Sizing (estimator/sizing.py :: compute()):
+   Computes 34 metrics from docs=400, requests_per_day, retention_months,
+   ha_dr, nonprod_factor, etc.
+   solution.py :: extras() attaches those exact quantities to the BoM lines
+   for display and re-export into Excel / PDF / PPTX.
+================================================================================

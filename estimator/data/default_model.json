@@ -1649,7 +1649,7 @@
     "max_fte_per_role": 20.0,
     "max_ramp_per_week": 80.0,
     "phase_overlap": 0.5,
-    "min_fte_granularity": 0.25,
+    "min_fte_granularity": 0.5,
     "confidence_threshold": 0.95,
     "max_rounds_per_requirement": 10,
     "range_base_pct": 0.1,

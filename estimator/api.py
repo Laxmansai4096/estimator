@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import documents, engine, exports, llm, model_store, scoping, solution, store
+from . import deck, documents, engine, exports, llm, model_store, scoping, solution, store
 from . import requirements_engine as rq
 
 log = logging.getLogger("estimator")
@@ -229,6 +229,12 @@ def create_client(body: ClientIn, user=Depends(require("ARCHITECT", "ADMIN"))):
     return store.create_client(user, body.name, body.industry)
 
 
+@app.delete("/api/clients/{client_id}")
+def delete_client(client_id: str, user=Depends(require("ARCHITECT", "ADMIN"))):
+    store.delete_client(user, client_id)
+    return {"ok": True}
+
+
 class MemberIn(BaseModel):
     username: str
 
@@ -253,6 +259,215 @@ def projects(client_id: str, user=Depends(current_user)):
 def create_project(client_id: str, body: ProjectIn, user=Depends(require("ARCHITECT", "ADMIN"))):
     s = store.create_project(user, client_id, body.name)
     return {"id": s.project_id, "client_id": s.client_id}
+
+
+def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Optional[set] = None) -> Dict[str, Any]:
+    """Consolidate the latest estimates across selected (or all) use cases of a single client."""
+    projects_list = store.list_projects(user, client_id)
+    if not projects_list:
+        cname = next((c["name"] for c in store.list_clients(user) if c["id"] == client_id), client_id)
+        return {
+            "client_id": client_id, "client_name": cname, "effort_only": _effort_only(),
+            "total_usecases": 0, "selected_usecases": 0, "estimated_usecases": 0, "pending_usecases": 0, "total_tasks": 0,
+            "summary": {"delivery": 0.0, "pm_tasks": 0.0, "pm_overhead": 0.0, "contingency": 0.0, "total": 0.0},
+            "effort_hours": 0.0, "range": {"low": 0.0, "likely": 0.0, "high": 0.0},
+            "cost": {"currency": "USD", "mixed_currencies": False, "delivery_cost": 0.0,
+                     "pm_overhead_cost": 0.0, "contingency_cost": 0.0, "total_cost": 0.0},
+            "schedule": {"start_date": None, "end_date": None, "average_fte": 0.0},
+            "usecases": [], "roles": [], "phases": [],
+        }
+
+    cname = ""
+    usecases = []
+    sum_del = sum_pm = sum_pmo = sum_cont = sum_tot = sum_hrs = 0.0
+    sum_low = sum_likely = sum_high = 0.0
+    sum_dcost = sum_pcost = sum_ccost = sum_tcost = 0.0
+    currencies = set()
+    total_tasks = 0
+    role_map: Dict[str, Dict[str, Any]] = {}
+    phase_map: Dict[str, Dict[str, Any]] = {}
+    starts, ends = [], []
+    sum_avg_fte = 0.0
+    est_count = 0
+    sel_count = 0
+
+    for pinfo in projects_list:
+        s = store.scope_for(user, client_id, pinfo["id"])
+        if not cname:
+            cname = store.client_name(s)
+        is_selected = True if selected_ids is None else (pinfo["id"] in selected_ids)
+        if is_selected:
+            sel_count += 1
+        ests = store.list_estimates(s)
+        if not ests:
+            usecases.append({
+                "project_id": pinfo["id"], "name": pinfo["name"], "status": "not_estimated",
+                "selected": is_selected, "estimated": False, "version": None, "tier": None, "domain": None,
+                "task_count": 0, "summary": None, "effort_hours": 0.0,
+                "start_date": None, "end_date": None, "resolved_weeks": 0.0, "average_fte": 0.0,
+                "cost": None, "excluded_roles": _excluded_roles(s), "excluded_phases": _excluded_phases(s),
+                "custom_roles": [r["code"] for r in _custom_roles(s)],
+            })
+            continue
+        est = store.get_estimate(s, ests[0]["id"])
+        r = est["result"]
+        sm = r["summary"]
+        sch = r["schedule"]
+        co = r["cost"]
+        rg = r["range"]
+        if is_selected:
+            est_count += 1
+            sum_del += sm["delivery"]
+            sum_pm += sm["pm_tasks"]
+            sum_pmo += sm["pm_overhead"]
+            sum_cont += sm["contingency"]
+            sum_tot += sm["total"]
+            sum_hrs += float(r.get("effort_hours") or 0)
+            sum_low += rg["low"]
+            sum_likely += rg["likely"]
+            sum_high += rg["high"]
+            sum_dcost += co["delivery_cost"]
+            sum_pcost += co["pm_overhead_cost"]
+            sum_ccost += co["contingency_cost"]
+            sum_tcost += co["total_cost"]
+            currencies.add(co["currency"])
+            total_tasks += int(r.get("task_count") or 0)
+            if sch.get("start_date"):
+                starts.append(sch["start_date"])
+            if sch.get("end_date"):
+                ends.append(sch["end_date"])
+            sum_avg_fte += float(sch.get("average_fte") or 0)
+
+            cost_by_role = {x["role"]: x["cost"] for x in co.get("roles", [])}
+            for ro in r.get("roles", []):
+                code = ro["role"]
+                entry = role_map.setdefault(code, {"role": code, "title": ro["title"], "days": 0.0, "cost": 0.0, "usecases": []})
+                entry["days"] += float(ro["days"])
+                entry["cost"] += float(cost_by_role.get(code, 0.0))
+                if ro["days"] > 0:
+                    entry["usecases"].append(pinfo["name"])
+
+            for ph in sch.get("phases", []):
+                pc = ph["phase"]
+                pe = phase_map.setdefault(pc, {"phase": pc, "name": ph["name"], "effort_days": 0.0, "start_date": ph.get("start_date"), "end_date": ph.get("end_date")})
+                pe["effort_days"] += float(ph.get("effort_days") or 0)
+                if ph.get("start_date") and (not pe["start_date"] or ph["start_date"] < pe["start_date"]):
+                    pe["start_date"] = ph["start_date"]
+                if ph.get("end_date") and (not pe["end_date"] or ph["end_date"] > pe["end_date"]):
+                    pe["end_date"] = ph["end_date"]
+
+        usecases.append({
+            "project_id": pinfo["id"], "name": pinfo["name"], "status": est["status"],
+            "selected": is_selected, "estimated": True, "version": est["version"], "estimate_id": est["id"],
+            "tier": r["profile"].get("tier"), "domain": r["profile"].get("domain"),
+            "task_count": int(r.get("task_count") or 0), "summary": sm,
+            "effort_hours": float(r.get("effort_hours") or 0),
+            "start_date": sch.get("start_date"), "end_date": sch.get("end_date"),
+            "resolved_weeks": sch.get("resolved_weeks"), "average_fte": sch.get("average_fte"),
+            "cost": {"currency": co["currency"], "total_cost": co["total_cost"]},
+            "excluded_roles": r.get("excluded_roles") or [],
+            "excluded_phases": r.get("excluded_phases") or [],
+            "custom_roles": [x["code"] for x in _custom_roles(s)],
+        })
+
+    roles_out = sorted(
+        [{"role": v["role"], "title": v["title"], "days": engine.xround(v["days"], 1),
+          "cost": engine.xround(v["cost"], 2), "usecases": v["usecases"]}
+         for v in role_map.values()],
+        key=lambda x: (-x["days"], x["role"]),
+    )
+    phases_out = sorted(
+        [{"phase": v["phase"], "name": v["name"], "effort_days": engine.xround(v["effort_days"], 1),
+          "start_date": v["start_date"], "end_date": v["end_date"]}
+         for v in phase_map.values()],
+        key=lambda x: x["phase"],
+    )
+    primary_currency = sorted(currencies)[0] if currencies else "USD"
+    return {
+        "client_id": client_id, "client_name": cname, "effort_only": _effort_only(),
+        "total_usecases": len(projects_list), "selected_usecases": sel_count,
+        "estimated_usecases": est_count, "pending_usecases": sel_count - est_count,
+        "total_tasks": total_tasks,
+        "summary": {
+            "delivery": engine.xround(sum_del, 1), "pm_tasks": engine.xround(sum_pm, 1),
+            "pm_overhead": engine.xround(sum_pmo, 1), "contingency": engine.xround(sum_cont, 1),
+            "total": engine.xround(sum_tot, 1),
+        },
+        "effort_hours": engine.xround(sum_hrs, 0),
+        "range": {"low": engine.xround(sum_low, 1), "likely": engine.xround(sum_likely, 1), "high": engine.xround(sum_high, 1)},
+        "cost": {
+            "currency": primary_currency, "mixed_currencies": len(currencies) > 1,
+            "delivery_cost": engine.xround(sum_dcost, 2), "pm_overhead_cost": engine.xround(sum_pcost, 2),
+            "contingency_cost": engine.xround(sum_ccost, 2), "total_cost": engine.xround(sum_tcost, 2),
+        },
+        "schedule": {
+            "start_date": min(starts) if starts else None,
+            "end_date": max(ends) if ends else None,
+            "average_fte": round(sum_avg_fte, 2),
+        },
+        "usecases": usecases, "roles": roles_out, "phases": phases_out,
+    }
+
+
+def _parse_selected_ids(projects: Optional[str]) -> Optional[set]:
+    if projects is None:
+        return None
+    parts = {x.strip() for x in projects.split(",") if x.strip()}
+    return parts
+
+
+@app.get("/api/clients/{client_id}/consolidated")
+def client_consolidated(client_id: str, projects: Optional[str] = None, user=Depends(current_user)):
+    return _build_consolidated(user, client_id, _parse_selected_ids(projects))
+
+
+@app.get("/api/clients/{client_id}/consolidated.xlsx")
+def client_consolidated_xlsx(client_id: str, projects: Optional[str] = None, user=Depends(current_user)):
+    import io
+    import openpyxl
+    data = _build_consolidated(user, client_id, _parse_selected_ids(projects))
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    ws.append(["Client", data["client_name"]])
+    ws.append(["Use cases selected", f"{data['selected_usecases']} of {data['total_usecases']}"])
+    ws.append(["Use cases estimated", f"{data['estimated_usecases']} of {data['selected_usecases']}"])
+    ws.append(["Combined span", f"{data['schedule']['start_date'] or '-'} to {data['schedule']['end_date'] or '-'}"])
+    ws.append(["Total tasks", data["total_tasks"]])
+    ws.append([])
+    ws.append(["Line", "Person-days"])
+    for k, lbl in (("delivery", "Delivery tasks"), ("pm_tasks", "PM tasks"), ("pm_overhead", "PM overhead"), ("contingency", "Contingency"), ("total", "Total")):
+        ws.append([lbl, data["summary"][k]])
+    ws.append(["Total hours", data["effort_hours"]])
+    if not data["effort_only"]:
+        ws.append([])
+        ws.append(["Total cost", data["cost"]["total_cost"], data["cost"]["currency"]])
+
+    w2 = wb.create_sheet("By Use Case")
+    w2.append(["Selected", "Use case", "Status", "Version", "Tier", "Domain", "Tasks", "Delivery PD", "PM OH PD", "Contingency PD", "Total PD", "Hours", "Start", "End", "Avg FTE", "Cost", "Currency"])
+    for u in data["usecases"]:
+        sm = u["summary"] or {}
+        co = u["cost"] or {}
+        w2.append(["Yes" if u.get("selected", True) else "No", u["name"], u["status"], u["version"] or "", u["tier"] or "", u["domain"] or "", u["task_count"],
+                   sm.get("delivery", 0), sm.get("pm_overhead", 0), sm.get("contingency", 0), sm.get("total", 0),
+                   u["effort_hours"], u["start_date"] or "", u["end_date"] or "", u["average_fte"] or 0,
+                   co.get("total_cost", 0), co.get("currency", "")])
+
+    w3 = wb.create_sheet("By Role")
+    w3.append(["Role Code", "Role Title", "Total Person-days", "Cost", "Use cases"])
+    for r in data["roles"]:
+        w3.append([r["role"], r["title"], r["days"], r["cost"], ", ".join(r["usecases"])])
+
+    w4 = wb.create_sheet("By Phase")
+    w4.append(["Phase", "Name", "Effort (PD)", "Earliest Start", "Latest End"])
+    for ph in data["phases"]:
+        w4.append([ph["phase"], ph["name"], ph["effort_days"], ph["start_date"] or "", ph["end_date"] or ""])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    safe = "".join(ch for ch in data["client_name"] if ch.isalnum() or ch in " -_")[:60].strip() or "client"
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe} consolidated estimate.xlsx"'})
 
 
 P = "/api/clients/{client_id}/projects/{project_id}"
@@ -283,6 +498,11 @@ def project_state(s: store.Scope = Depends(project_scope)):
         "llm": llm.status(),
         "assumed_parameters": _assumed_parameters(s),
         "scope": scoping.public(_scope(s)),
+        "roles": _roles_out(s, model),
+        "excluded_roles": _excluded_roles(s, model),
+        "phases": [{"code": k, "name": v["name"]} for k, v in model["phases"].items()],
+        "excluded_phases": _excluded_phases(s, model),
+        "scale_drivers": list(model["scale_drivers"].keys()),
         "extras": solution.extras(s),
         "output_folder": str(store.project_dir(s.client_id, s.project_id) / "output"),
     }
@@ -305,6 +525,226 @@ def _assumed_parameters(s: store.Scope) -> List[Dict[str, Any]]:
 def _scope(s: store.Scope) -> Optional[Dict[str, Any]]:
     """The kind of solution worked out for this project, if any."""
     return ((store.get_project(s)["profile"] or {}).get("_scope") or {}).get("value")
+
+
+def _custom_roles(s: store.Scope) -> List[Dict[str, Any]]:
+    """Custom roles added for this project via the 'Other' option."""
+    raw = ((store.get_project(s)["profile"] or {}).get("_custom_roles") or {}).get("value") or []
+    return [r for r in raw if isinstance(r, dict) and r.get("code") and r.get("title")]
+
+
+def _model_with_custom_roles(s: store.Scope, model=None) -> Dict[str, Any]:
+    """Return a shallow copy of the model with this project's custom roles, their default tasks, and day rates merged in."""
+    model = model or model_store.get_model()
+    custom = _custom_roles(s)
+    if not custom:
+        return model
+    roles = dict(model["roles"])
+    tasks = list(model["tasks"])
+    existing_tids = {t.get("task_id") for t in tasks}
+    rc = dict(model["rate_card"])
+    day_rates = dict(rc.get("day_rates") or {})
+    nonzero_rates = [float(v) for v in day_rates.values() if v and float(v) > 0]
+    fallback_rate = round(sum(nonzero_rates) / len(nonzero_rates), 2) if nonzero_rates else 0.0
+    rate_cards = {k: {**v, "day_rates": dict(v.get("day_rates") or {})} for k, v in (model.get("rate_cards") or {}).items()}
+    for r in custom:
+        code = r["code"]
+        if code not in roles:
+            roles[code] = {"title": r["title"], "responsibilities": r.get("responsibilities", "")}
+        # Inject a formula-driven task for this custom role so it gets real effort, FTE, schedule, and cost
+        bd = float(r.get("base_days") or 0)
+        phase = r.get("phase") if r.get("phase") in model["phases"] else "P10"
+        tid = f"CR-{code}"
+        if bd > 0 and tid not in existing_tids:
+            sd = r.get("scale_driver") if r.get("scale_driver") in model["scale_drivers"] else "NONE"
+            uplift = r.get("uplift") if r.get("uplift") in ("NONE", "SEC", "COMP") else "NONE"
+            tasks.append({
+                "task_id": tid,
+                "phase": phase,
+                "task": r.get("task") or f"{r['title']} delivery activities",
+                "primary_role": code,
+                "support_roles": [],
+                "scale_driver": sd,
+                "uplift": uplift,
+                "applies_to": "BOTH",
+                "base_days": bd,
+                "rationale": f"Custom role baseline task for {r['title']}",
+            })
+            existing_tids.add(tid)
+        # Apply custom day rate (or fallback to active card average)
+        dr = r.get("day_rate")
+        rate_val = float(dr) if dr not in (None, "") and float(dr) >= 0 else fallback_rate
+        if code not in day_rates:
+            day_rates[code] = rate_val
+        for geo_card in rate_cards.values():
+            if code not in geo_card["day_rates"]:
+                geo_rates = [float(v) for v in geo_card["day_rates"].values() if v and float(v) > 0]
+                geo_fallback = round(sum(geo_rates) / len(geo_rates), 2) if geo_rates else rate_val
+                geo_card["day_rates"][code] = float(dr) if dr not in (None, "") and float(dr) >= 0 else geo_fallback
+    rc["day_rates"] = day_rates
+    return {**model, "roles": roles, "tasks": tasks, "rate_card": rc, "rate_cards": rate_cards}
+
+
+def _roles_out(s: store.Scope, model=None) -> List[Dict[str, Any]]:
+    model = model or model_store.get_model()
+    out = [{"code": code, "title": info["title"], "responsibilities": info.get("responsibilities", ""), "custom": False}
+           for code, info in model["roles"].items()]
+    for r in _custom_roles(s):
+        if r["code"] not in model["roles"]:
+            out.append({
+                "code": r["code"],
+                "title": r["title"],
+                "responsibilities": r.get("responsibilities", ""),
+                "custom": True,
+                "phase": r.get("phase") or "P10",
+                "base_days": float(r.get("base_days") or 0),
+                "scale_driver": r.get("scale_driver") or "NONE",
+                "uplift": r.get("uplift") or "NONE",
+                "day_rate": r.get("day_rate"),
+            })
+    return out
+
+
+def _excluded_roles(s: store.Scope, model=None) -> List[str]:
+    """Role codes explicitly excluded from this project's estimate."""
+    eff = _model_with_custom_roles(s, model)
+    raw = ((store.get_project(s)["profile"] or {}).get("_excluded_roles") or {}).get("value") or []
+    return [r for r in raw if r in eff["roles"]]
+
+
+class RolesIn(BaseModel):
+    included: List[str]
+
+
+class CustomRoleIn(BaseModel):
+    title: str = Field(min_length=2, max_length=80)
+    code: str = Field(default="", max_length=16)
+    responsibilities: str = Field(default="", max_length=300)
+    phase: str = Field(default="P10", max_length=10)
+    base_days: float = Field(default=10.0, gt=0, le=200)
+    scale_driver: str = Field(default="NONE", max_length=24)
+    uplift: str = Field(default="NONE", max_length=10)
+    day_rate: Optional[float] = Field(default=None, ge=0, le=100000)
+
+
+def _make_role_code(title: str, preferred: str, existing: set) -> str:
+    if preferred.strip():
+        base = re.sub(r"[^A-Za-z0-9]", "", preferred).upper()[:12]
+    else:
+        words = [w for w in re.findall(r"[A-Za-z0-9]+", title) if w]
+        base = ("".join(w[0] for w in words).upper() if len(words) >= 2 else (words[0][:4].upper() if words else "ROLE"))
+    if not base:
+        base = "ROLE"
+    code, i = base, 2
+    while code in existing:
+        code = f"{base[:10]}{i}"
+        i += 1
+    return code
+
+
+@app.post(P + "/roles/custom")
+def add_custom_role(body: CustomRoleIn, s: store.Scope = Depends(editable_scope)):
+    """Add a project-specific custom role (e.g. Salesforce Engineer, DevOps Engineer)."""
+    model = model_store.get_model()
+    custom = _custom_roles(s)
+    title = body.title.strip()
+    existing_titles = {v["title"].strip().lower() for v in model["roles"].values()} | {r["title"].strip().lower() for r in custom}
+    if title.lower() in existing_titles:
+        raise HTTPException(400, f"A role named '{title}' already exists.")
+    existing_codes = set(model["roles"].keys()) | {r["code"] for r in custom}
+    if body.code.strip():
+        cand = re.sub(r"[^A-Za-z0-9]", "", body.code).upper()[:12]
+        if cand in existing_codes:
+            raise HTTPException(400, f"Role code '{cand}' is already in use.")
+        code = cand
+    else:
+        code = _make_role_code(title, "", existing_codes)
+    if body.phase not in model["phases"]:
+        raise HTTPException(400, f"Unknown phase: {body.phase}")
+    scale_driver = body.scale_driver if body.scale_driver in model["scale_drivers"] else "NONE"
+    uplift = body.uplift if body.uplift in ("NONE", "SEC", "COMP") else "NONE"
+    role = {
+        "code": code,
+        "title": title,
+        "responsibilities": body.responsibilities.strip(),
+        "phase": body.phase,
+        "base_days": round(float(body.base_days), 2),
+        "scale_driver": scale_driver,
+        "uplift": uplift,
+        "day_rate": round(float(body.day_rate), 2) if body.day_rate is not None else None,
+    }
+    custom.append(role)
+    prof = store.get_project(s)["profile"] or {}
+    prof["_custom_roles"] = {"value": custom, "source": "architect"}
+    store.update_project(s, profile_json=prof)
+    store.audit(s, "roles.custom_add", f"{code}: {title} ({role['phase']}, {role['base_days']}d, {scale_driver})")
+    return {"role": {**role, "custom": True}, "roles": _roles_out(s, model), "excluded": _excluded_roles(s, model)}
+
+
+@app.delete(P + "/roles/custom/{code}")
+def delete_custom_role(code: str, s: store.Scope = Depends(editable_scope)):
+    """Remove a project-specific custom role."""
+    model = model_store.get_model()
+    custom = _custom_roles(s)
+    kept = [r for r in custom if r["code"] != code]
+    if len(kept) == len(custom):
+        raise HTTPException(404, f"Custom role '{code}' not found.")
+    prof = store.get_project(s)["profile"] or {}
+    prof["_custom_roles"] = {"value": kept, "source": "architect"}
+    if "_excluded_roles" in prof:
+        prof["_excluded_roles"] = {"value": [r for r in (prof["_excluded_roles"].get("value") or []) if r != code], "source": "architect"}
+    store.update_project(s, profile_json=prof)
+    store.audit(s, "roles.custom_remove", code)
+    return {"roles": _roles_out(s, model), "excluded": _excluded_roles(s, model)}
+
+
+def _excluded_phases(s: store.Scope, model=None) -> List[str]:
+    """Phase codes explicitly excluded from this project's estimate."""
+    model = model or model_store.get_model()
+    raw = ((store.get_project(s)["profile"] or {}).get("_excluded_phases") or {}).get("value") or []
+    return [ph for ph in raw if ph in model["phases"]]
+
+
+class PhasesIn(BaseModel):
+    included: List[str]
+
+
+@app.put(P + "/phases")
+def put_phases(body: PhasesIn, s: store.Scope = Depends(editable_scope)):
+    """Choose which project phases are included in this project's estimate."""
+    model = model_store.get_model()
+    valid = set(model["phases"].keys())
+    unknown = [ph for ph in body.included if ph not in valid]
+    if unknown:
+        raise HTTPException(400, f"Unknown phase(s): {', '.join(unknown)}")
+    included_set = set(body.included)
+    if not included_set:
+        raise HTTPException(400, "Select at least one phase to include in the estimate.")
+    excluded = [ph for ph in model["phases"] if ph not in included_set]
+    prof = store.get_project(s)["profile"] or {}
+    prof["_excluded_phases"] = {"value": excluded, "source": "architect"}
+    store.update_project(s, profile_json=prof)
+    store.audit(s, "phases.change", f"excluded: {', '.join(excluded) or 'none'}")
+    return {"included": [ph for ph in model["phases"] if ph in included_set], "excluded": excluded}
+
+
+@app.put(P + "/roles")
+def put_roles(body: RolesIn, s: store.Scope = Depends(editable_scope)):
+    """Choose which roles are included in this project's estimate."""
+    model = _model_with_custom_roles(s)
+    valid = set(model["roles"].keys())
+    unknown = [r for r in body.included if r not in valid]
+    if unknown:
+        raise HTTPException(400, f"Unknown role(s): {', '.join(unknown)}")
+    included_set = set(body.included)
+    if not included_set:
+        raise HTTPException(400, "Select at least one role to include in the estimate.")
+    excluded = [r for r in model["roles"] if r not in included_set]
+    prof = store.get_project(s)["profile"] or {}
+    prof["_excluded_roles"] = {"value": excluded, "source": "architect"}
+    store.update_project(s, profile_json=prof)
+    store.audit(s, "roles.change", f"excluded: {', '.join(excluded) or 'none'}")
+    return {"included": [r for r in model["roles"] if r in included_set], "excluded": excluded}
 
 
 class ScopeIn(BaseModel):
@@ -684,6 +1124,41 @@ class TailorAccept(BaseModel):
     remove: List[str] = []
 
 
+class ManualTaskIn(BaseModel):
+    phase: str
+    task: str = Field(min_length=2, max_length=200)
+    primary_role: str
+    base_days: float = Field(gt=0, le=200)
+    rationale: str = Field(default="", max_length=400)
+
+
+@app.post(P + "/tailoring/add")
+def tailoring_add_manual(body: ManualTaskIn, s: store.Scope = Depends(editable_scope)):
+    """Manually add a task assigned to any included role (including custom roles)."""
+    model = _model_with_custom_roles(s)
+    if body.phase not in model["phases"]:
+        raise HTTPException(400, f"Unknown phase: {body.phase}")
+    excluded = set(_excluded_roles(s, model))
+    if body.primary_role not in model["roles"]:
+        raise HTTPException(400, f"Unknown role: {body.primary_role}")
+    if body.primary_role in excluded:
+        raise HTTPException(400, f"Role '{body.primary_role}' is currently excluded. Check it first.")
+    t = store.get_project(s)["tailoring"] or {}
+    adds = list(t.get("add") or [])
+    removes = list(t.get("remove") or [])
+    existing_nums = [int(m.group(1)) for x in adds if (m := re.fullmatch(r"M(\d+)", str(x.get("task_id", ""))))]
+    tid = f"M{(max(existing_nums) + 1 if existing_nums else 1):03d}"
+    item = {"task_id": tid, "phase": body.phase, "task": body.task.strip(), "primary_role": body.primary_role,
+            "support_roles": [], "base_days": round(float(body.base_days), 2), "scale_driver": "NONE",
+            "uplift": "NONE", "rationale": body.rationale.strip() or "Added manually by architect",
+            "requirement_refs": [], "source": "Manual (architect)", "accepted": True}
+    adds.append(item)
+    t = {"add": adds, "remove": removes, "generated_at": t.get("generated_at") or store.now()}
+    store.update_project(s, tailoring_json=t)
+    store.audit(s, "tailoring.manual_add", f"{tid} {body.primary_role} {body.base_days}d")
+    return t
+
+
 @app.put(P + "/tailoring/accept")
 def tailoring_accept(body: TailorAccept, s: store.Scope = Depends(editable_scope)):
     t = store.get_project(s)["tailoring"] or {}
@@ -697,7 +1172,7 @@ def tailoring_accept(body: TailorAccept, s: store.Scope = Depends(editable_scope
 
 @app.post(P + "/estimates")
 def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
-    model = model_store.get_model()
+    model = _model_with_custom_roles(s, model_store.get_model())
     if quick:   # a first estimate straight after analysis: empty parameters take typical values, marked for confirmation
         filled = rq.fill_typical_parameters(s)
         if filled:
@@ -706,8 +1181,14 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
     if not profile.get("ha_dr"):
         profile["ha_dr"] = "None (single instance)"
     t = store.get_project(s)["tailoring"] or {}
+    excluded_roles = _excluded_roles(s, model)
+    excluded_phases = _excluded_phases(s, model)
+    custom_role_codes = [r["code"] for r in _custom_roles(s)]
     tailoring = {"add": [x for x in t.get("add", []) if x.get("accepted")],
-                 "remove": [x for x in t.get("remove", []) if x.get("accepted")]}
+                 "remove": [x for x in t.get("remove", []) if x.get("accepted")],
+                 "excluded_roles": excluded_roles,
+                 "excluded_phases": excluded_phases,
+                 "custom_role_codes": custom_role_codes}
     # fit the task list to the kind of solution: leave out library work it has no use for, add work the library lacks
     scope = _scope(s)
     fit = scoping.plan(model, scope)
@@ -745,6 +1226,12 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
         result["warnings"].insert(1 if not ready["ready"] else 0, f"{len(typical)} delivery parameter(s) use typical values, not this project's: "
                                   + ", ".join(rq.PROFILE_FIELDS[f]["label"] for f in typical) + ". Confirm or change them and generate again.")
     result["assumed_parameters"] = _assumed_parameters(s)
+    if excluded_roles:
+        titles = [model["roles"][rc]["title"] for rc in excluded_roles if rc in model["roles"]]
+        result["warnings"].append(f"Excluded role(s): {', '.join(titles)}. Tasks led by these roles are left out of effort, schedule and cost.")
+    if excluded_phases:
+        names = [f"{ph} {model['phases'][ph]['name']}" for ph in excluded_phases if ph in model["phases"]]
+        result["warnings"].append(f"Phase-focused estimate ({len(model['phases']) - len(excluded_phases)} of {len(model['phases'])} phases). Excluded: {', '.join(names)}.")
     if _effort_only(model):   # no cost is shown, so notes about rate cards would only confuse
         result["warnings"] = [w for w in result["warnings"] if "rate card" not in w]
     if scope:
@@ -772,13 +1259,14 @@ def _extras_for(s: store.Scope, e) -> Dict[str, Any]:
     x = solution.extras(s)
     try:
         x["day_tasks"] = engine.day_tasks(e.get("model") or model_store.get_model(), e["result"])
+        x["day_calendar"] = engine.day_calendar(e.get("model") or model_store.get_model(), e["result"])
     except Exception:  # noqa: BLE001 - an old estimate must still export
         log.exception("Could not build the day-by-day plan")
         x["day_tasks"] = []
     return x
 
 
-def _documents(s: store.Scope, e) -> Dict[str, bytes]:
+def _documents(s: store.Scope, e, include_day_tasks: bool = False) -> Dict[str, bytes]:
     """The two files of one estimate version: the workbook and the report."""
     e = _with_ai(e)
     extra = _extras_for(s, e)
@@ -791,15 +1279,27 @@ def _documents(s: store.Scope, e) -> Dict[str, bytes]:
         params = _assumed_parameters(s)
     e["_labels"] = {f: spec["label"] for f, spec in rq.PROFILE_FIELDS.items()}
     return {"xlsx": exports.estimate_workbook(client, p["name"], e, reqs, asm, qs, assumed_parameters=params, extra=extra, effort_only=eo),
-            "pdf": exports.estimate_pdf(client, p["name"], e, reqs, asm, qs, store.QUESTION_OWNERS, params, extra=extra, effort_only=eo)}
+            "pdf": exports.estimate_pdf(client, p["name"], e, reqs, asm, qs, store.QUESTION_OWNERS, params, extra=extra, effort_only=eo,
+                                        include_day_tasks=include_day_tasks)}
+
+
+def _deck(s: store.Scope, e) -> bytes:
+    """The estimate slides of one version, for the solution pack."""
+    e = _with_ai(e)
+    model = e.get("model") or model_store.get_model()
+    params = e["result"].get("assumed_parameters")
+    return deck.estimate_deck(store.client_name(s), store.get_project(s)["name"], e, store.list_assumptions(s), rq.ensure_question_priorities(s),
+                              assumed_parameters=_assumed_parameters(s) if params is None else params, extra=_extras_for(s, e),
+                              titles={r: v["title"] for r, v in model["roles"].items()},
+                              labels={f: spec["label"] for f, spec in rq.PROFILE_FIELDS.items()})
 
 
 def _write_outputs(s: store.Scope, e) -> Dict[str, Any]:
-    """Save the workbook and the report of this version in the project's output folder."""
+    """Save the workbook, the report and the slides of this version in the project's output folder."""
     folder = s.folder("output")
     out = {"folder": str(folder), "saved": [], "problem": ""}
     try:
-        for ext, data in _documents(s, e).items():
+        for ext, data in {**_documents(s, e), "pptx": _deck(s, e)}.items():
             name = f"Estimate_v{e['version']}.{ext}"
             (folder / name).write_bytes(data)
             out["saved"].append(name)
@@ -812,12 +1312,18 @@ def _write_outputs(s: store.Scope, e) -> Dict[str, Any]:
 
 
 def _with_ai(e):
-    """Estimates made before the AI workstream existed get it on read, from the model they were made with."""
+    """Estimates made before the AI / Non-AI workstream existed get them on read, from the model they were made with."""
+    model = e.get("model") or model_store.get_model()
     if "ai_workstream" not in e["result"]:
         try:
-            e["result"]["ai_workstream"] = engine.ai_workstream(e["result"], e.get("model") or model_store.get_model())
+            e["result"]["ai_workstream"] = engine.ai_workstream(e["result"], model)
         except Exception:  # an old estimate must still open
             e["result"]["ai_workstream"] = None
+    if "non_ai_workstream" not in e["result"]:
+        try:
+            e["result"]["non_ai_workstream"] = engine.non_ai_workstream(e["result"], model)
+        except Exception:  # an old estimate must still open
+            e["result"]["non_ai_workstream"] = None
     return e
 
 
@@ -852,10 +1358,17 @@ def mark_final(eid: str, s: store.Scope = Depends(editable_scope)):
 
 
 @app.get(P + "/estimates/{eid}/report.pdf")
-def export_pdf(eid: str, s: store.Scope = Depends(project_scope)):
+def export_pdf(eid: str, day_tasks: int = 0, s: store.Scope = Depends(project_scope)):
     e = store.get_estimate(s, eid)
-    return Response(_documents(s, e)["pdf"], media_type="application/pdf",
+    return Response(_documents(s, e, include_day_tasks=bool(day_tasks))["pdf"], media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="Estimate_v{e["version"]}.pdf"'})
+
+
+@app.get(P + "/estimates/{eid}/slides.pptx")
+def export_pptx(eid: str, s: store.Scope = Depends(project_scope)):
+    e = store.get_estimate(s, eid)
+    return Response(_deck(s, e), media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    headers={"Content-Disposition": f'attachment; filename="Estimate_v{e["version"]}.pptx"'})
 
 
 @app.get(P + "/estimates/{eid}/export.xlsx")
@@ -878,7 +1391,8 @@ def export_xlsx(eid: str, detail: int = 0, s: store.Scope = Depends(project_scop
 def day_tasks(eid: str, s: store.Scope = Depends(project_scope)):
     """The plan of one estimate day by day: who works on which task, and for how much of the day."""
     e = store.get_estimate(s, eid)
-    return {"rows": engine.day_tasks(e.get("model") or model_store.get_model(), e["result"])}
+    model = e.get("model") or model_store.get_model()
+    return {"rows": engine.day_tasks(model, e["result"]), "calendar": engine.day_calendar(model, e["result"])}
 
 
 @app.post(P + "/solution/generate")
