@@ -317,6 +317,8 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
     shared_occurrences: Dict[str, List[Dict[str, Any]]] = {}
     shared_first: Dict[str, float] = {}
     shared_gross = 0.0
+    selected_project_ids: set = set()
+    selected_estimate_ids: Dict[str, str] = {}
 
     for pinfo, s, pobj, pgid in full_projects:
         if not cname:
@@ -331,15 +333,21 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
                 is_selected = True
         else:
             is_selected = (pinfo["id"] in selected_ids)
-            if is_selected and active_group_id and pgid != active_group_id:
+            if not is_selected:
+                excluded_projects.append({"project_id": pinfo["id"], "name": pinfo["name"],
+                                          "reason": "Not in selected_ids"})
+            elif active_group_id and pgid != active_group_id:
                 validation_issues.append({
+                    "source_estimate_id": "CONSOLIDATED", "use_case_id": pinfo["name"],
                     "issue_id": "VAL-CONSOLIDATION-001", "severity": "HIGH", "category": "Consolidation Isolation",
                     "description": f"Project '{pinfo['name']}' does not belong to consolidation group '{active_group_id}'.",
                     "affected": pinfo["name"],
                     "recommendation": "Exclude unrelated projects from the consolidated group.",
+                    "resolution_status": "Open",
                 })
         if is_selected:
             sel_count += 1
+            selected_project_ids.add(pinfo["id"])
         ests = store.list_estimates(s)
         if not ests:
             usecases.append({
@@ -502,9 +510,8 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
     standalone_critical_count = 0
     seen_val_keys = set()
     for pinfo, s, pobj, pgid in full_projects:
-        if not (True if selected_ids is None else (pinfo["id"] in selected_ids)):
-            if selected_ids is None and active_group_id and pgid != active_group_id:
-                continue
+        if pinfo["id"] not in selected_project_ids:
+            continue
         ests = store.list_estimates(s)
         if not ests:
             continue
@@ -640,6 +647,17 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
     cons_pmo_cost = engine.xround(dedup_pmo * float(rates.get("PM", 0.0)), 2)
     cons_cont_cost = engine.xround((cons_del_cost + cons_pmo_cost) * cfg["contingency"], 2)
     cons_tot_cost = engine.xround(cons_del_cost + cons_pmo_cost + cons_cont_cost, 2)
+    pm_task_days = engine.xround((role_map.get("PM") or {}).get("days", 0.0), 1)
+    pm_reconciliation = {
+        "pm_task_effort": dedup_pm,
+        "pm_role_direct_days": pm_task_days,
+        "pm_overhead_effort": dedup_pmo,
+        "pm_total_effort": engine.xround(dedup_pm + dedup_pmo, 1),
+        "delivery_roles_total": engine.xround(sum(v["days"] for v in role_map.values()), 1),
+        "pre_contingency_base": engine.xround(dedup_del + dedup_pm + dedup_pmo, 1),
+        "contingency": dedup_cont,
+        "consolidated_total": dedup_tot,
+    }
 
     crit_n = sum(1 for i in validation_issues if i.get("severity") == "CRITICAL")
     high_n = sum(1 for i in validation_issues if i.get("severity") == "HIGH")
@@ -695,6 +713,8 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
         },
         "validation_status": cons_val_status,
         "can_approve": cons_can_approve,
+        "pm_reconciliation": pm_reconciliation,
+        "selected_project_ids": sorted(selected_project_ids),
         "usecases": usecases, "roles": roles_out, "phases": phases_out,
         "resource_loading": cons_resource_loading,
         "shared_tasks": [
@@ -797,6 +817,8 @@ def client_consolidated_xlsx(client_id: str, projects: Optional[str] = None, use
     w3.append(["Role Code", "Role Title", "Total Person-days", "Shared Days", "UC-Specific Days", "Cost", "Use cases"])
     for r in data["roles"]:
         w3.append([r["role"], r["title"], r["days"], r.get("shared_days", 0), r.get("uc_days", 0), r["cost"], ", ".join(r["usecases"])])
+    pm_rec = data.get("pm_reconciliation") or {}
+    w3.append(["PM-OH", "PM Overhead (12% of Delivery, not double-counted in tasks)", pm_rec.get("pm_overhead_effort", data["summary"]["pm_overhead"]), "", "", data["cost"]["pm_overhead_cost"], "Program-wide"])
 
     w4 = wb.create_sheet("By Phase")
     w4.append(["Phase", "Name", "Effort (PD)", "Earliest Start", "Latest End"])

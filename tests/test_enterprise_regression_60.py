@@ -262,3 +262,74 @@ def test_48_49_eneco_integration_no_genai_or_vector_sizing():
     assert not (active_ids & {"T033", "T035", "T038", "T043", "T049", "T050", "T051"})
     sz = sizing.compute_for_domain({"messages_per_day": 5000}, cls["primary_domain"], caps)
     assert sz["genai_enabled"] is False and sz["rag_enabled"] is False and sz["integration_enabled"] is True
+
+
+def test_52_req036_req044_req023_ownership_and_uc003_req042_ai_resolution():
+    reqs = QIAGEN_REQS + [
+        {"id": "r36", "ref": "REQ-036", "kind": "functional", "title": "Calculate Positions per Entity and Currency", "description": "Calculate cash positions per entity and currency."},
+        {"id": "r44", "ref": "REQ-044", "kind": "functional", "title": "Handle Personal Data in Audit Evidence", "description": "Protect personal data in audit evidence uploads."},
+        {"id": "r23", "ref": "REQ-023", "kind": "functional", "title": "Forecasting controls", "description": "Driver-based forecasting control thresholds."},
+        {"id": "r42", "ref": "REQ-042", "kind": "functional", "title": "AI Support for Liquidity Forecasting and Explanations", "description": "Provide AI support for liquidity forecasting, plain-language explanations, and unusual-submission detection."},
+    ]
+    own = {x["requirement_id"]: x for x in domain_model.classify_requirement_ownership(reqs, ["UC-001", "UC-002", "UC-003"])}
+    assert own["REQ-036"]["primary_use_case_id"] == "UC-003"
+    assert own["REQ-044"]["primary_use_case_id"] == "UC-002"
+    assert own["REQ-023"]["primary_use_case_id"] == "UC-001"
+    # UC-003 REQ-042 must derive LLM/Predictive ML rather than silently dropping AI
+    cfg_uc3 = effective_config.build_effective_config(
+        profile=PVR, requirements=[QIAGEN_REQS[2], reqs[-1]], mode=effective_config.MODE_PROJECT_ESTIMATION,
+    )
+    assert cfg_uc3["capabilities"]["llm"]["needed"] is True
+    assert cfg_uc3["capabilities"]["predictive_ml"]["needed"] is True
+
+
+def test_53_no_final_week_fte_compression_and_zero_blank_refs():
+    m = model_store.get_model()
+    gates = domain_model.detect_approval_gates("Requires HLD approval and QSIRT security approval (typically 4 weeks).", 6)
+    cfg = effective_config.build_effective_config(
+        profile=dict(PVR, channels=1, integrations=2),
+        scope={"capabilities": {"llm": {"state": "CONFIRMED", "needed": True}, "user_interface": {"state": "CONFIRMED", "needed": True}, "integration": {"state": "CONFIRMED", "needed": True}}},
+        requirements=QIAGEN_REQS,
+        mode=effective_config.MODE_PROJECT_ESTIMATION,
+    )
+    r = engine.run_estimate(m, dict(PVR, channels=1, integrations=2), tailoring={"effective_config": cfg, "requirements": QIAGEN_REQS, "approval_gates": gates})
+    # No final-week 17.5/32.5/48 FTE compression spike!
+    max_fte = max((max(rl["weekly_fte"]) for rl in r["schedule"]["role_loading"] if rl["weekly_fte"]), default=0.0)
+    assert max_fte <= 3.0, f"Unexpected final-week FTE spike: {max_fte}"
+    # Zero blank requirement_refs on active tasks (including T010, T042, T045, T047, T048, T074, T080, T092)
+    active = [t for t in r["tasks"] if not t["excluded"] and t["effort_days"] > 0]
+    blanks = [t["task_id"] for t in active if not t["requirement_refs"]]
+    assert not blanks, f"Blank requirement_refs on active tasks: {blanks}"
+
+
+def test_54_excluded_use_project_absent_from_all_consolidated_sheets_and_pm_reconciles(tmp_path, monkeypatch):
+    from estimator import api, store
+    monkeypatch.setenv("ESTIMATOR_DATA_DIR", str(tmp_path))
+    importlib.reload(store)
+    store.init()
+    user = store.register("admin_iso2", "12345678", "Admin", role="ADMIN")["user"]
+    c = store.create_client(user, "QIAGEN Isolation2")["id"]
+    use_p = store.create_project(user, c, "use")
+    store.update_project(use_p, profile_json={k: {"value": v, "source": "architect"} for k, v in PVR.items()})
+    rid_u = store.add_requirement(use_p, {"ref": "REQ-USE-ONLY", "title": "Unrelated use req", "description": "Unrelated", "category": "Functional", "priority": "Must"})
+    store.update_requirement(use_p, rid_u, status="open", confidence=0.5, source_verified=0)
+    api.create_estimate(quick=1, s=use_p)
+
+    gid = "grp-iso2"
+    for uname, cap in [("UC-001", "forecasting"), ("UC-002", "evidence_processing"), ("UC-003", "treasury")]:
+        cp = store.create_project(user, c, uname)
+        prof = {k: {"value": v, "source": "architect"} for k, v in PVR.items()}
+        prof["_consolidation_group_id"] = {"value": gid, "source": "system"}
+        prof["_parent_project_id"] = {"value": gid, "source": "system"}
+        prof["_owner_capability"] = {"value": cap, "source": "system"}
+        store.update_project(cp, profile_json=prof)
+        api.create_estimate(quick=1, s=cp)
+
+    cons = api._build_consolidated(user, c)
+    assert all(x["use_case_id"] != "use" for x in cons["validation_issues"])
+    assert all(x["use_case"] != "use" for x in cons["requirement_ownership"])
+    assert all(x["use_case"] != "use" for x in cons["excluded_tasks"])
+    assert all(x["use_case"] != "use" for x in cons["sizing_assumptions"])
+    pmr = cons["pm_reconciliation"]
+    assert pmr["pm_total_effort"] == engine.xround(pmr["pm_task_effort"] + pmr["pm_overhead_effort"], 1)
+    assert abs(pmr["pre_contingency_base"] + pmr["contingency"] - pmr["consolidated_total"]) <= 0.1

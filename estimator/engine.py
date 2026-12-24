@@ -352,7 +352,7 @@ def _daily_load(tasks, windows, n_days: int):
     return load
 
 
-def build_schedule(model, p, tasks, summary, extra_roles=None, approval_gates=None, role_capacities=None) -> Dict[str, Any]:
+def build_schedule(model, p, tasks, summary, extra_roles=None, approval_gates=None, role_capacities=None, enforce_role_cap: Optional[float] = None) -> Dict[str, Any]:
     cfg = model["config"]
     avail = availability(model, p)
     gran = cfg["min_fte_granularity"]
@@ -365,7 +365,12 @@ def build_schedule(model, p, tasks, summary, extra_roles=None, approval_gates=No
     sched_tasks = [dict(t, effort_days=t["effort_days"] * uplift) for t in tasks]
     sched_tasks.append({"phase": "P18", "primary_role": "PM", "effort_days": summary["pm_overhead"]})
 
-    # Approval-gate dependency enforcement (Phase 13)
+    caps_map = {str(k): float(v) for k, v in (role_capacities or {}).items() if v not in (None, "")}
+    default_cap = float(enforce_role_cap) if enforce_role_cap is not None else float(cfg["max_fte_per_role"])
+    def _cap(role: str) -> float:
+        return caps_map.get(role, default_cap)
+
+    # Approval-gate dependency enforcement (Phase 7)
     ag = approval_gates if isinstance(approval_gates, dict) else {}
     gate_lead_weeks = float(ag.get("max_lead_weeks") or 0) if ag.get("gates") and ag.get("scenario") != "before_start" else 0.0
     gate_finish_day = gate_lead_weeks * per_week
@@ -394,17 +399,21 @@ def build_schedule(model, p, tasks, summary, extra_roles=None, approval_gates=No
         heads = [sum(math.ceil(rw[w] / gran - 1e-9) * gran for rw in role_weeks.values()) for w in range(len(weeks))]
         ramps = [heads[0]] + [heads[i] - heads[i - 1] for i in range(1, len(heads))]
         peak = {r: max(v) for r, v in role_weeks.items()}
-        over_fte = {r: v for r, v in peak.items() if v > cfg["max_fte_per_role"] + 1e-9}
+        over_fte = {r: v for r, v in peak.items() if v > _cap(r) + 1e-9}
         max_ramp = max(ramps[1:], default=0)
         over_ramp = max_ramp > cfg["max_ramp_per_week"] + 1e-9
         if (not over_fte and not over_ramp) or iterations > 60:
             break
         if over_fte:
-            worst = max(over_fte.values()) / cfg["max_fte_per_role"]
-            binding.append("; ".join(f"{r}: peak {v:.2f} FTE > max {cfg['max_fte_per_role']}" for r, v in over_fte.items()))
+            worst = max(v / max(_cap(r), 0.1) for r, v in over_fte.items())
+            msg = "; ".join(f"{r}: peak {v:.2f} FTE > cap {_cap(r):g}" for r, v in over_fte.items())
+            if msg not in binding:
+                binding.append(msg)
             n_days = max(n_days + 1, math.ceil(n_days * min(worst, 1.5)))
         else:
-            binding.append(f"Team ramp +{max_ramp:.2f} people in one week > max {cfg['max_ramp_per_week']}")
+            msg = f"Team ramp +{max_ramp:.2f} people in one week > max {cfg['max_ramp_per_week']}"
+            if msg not in binding:
+                binding.append(msg)
             n_days = max(n_days + 1, math.ceil(n_days * 1.05))
 
     def day_date(x: float) -> str:
@@ -766,9 +775,11 @@ def run_estimate(model, profile, tailoring=None, uncertainty=None) -> Dict[str, 
     role_capacities = tl.get("role_capacities") or ((eff_cfg or {}).get("role_capacities") if isinstance(eff_cfg, dict) else None)
     tasks = build_tasks(model, profile, tailoring)
     summary = summarise_effort(model, tasks, excluded_roles=excluded_roles, excluded_phases=excluded_phases)
+    cap_limit = 2.5 if (eff_cfg is not None and eff_cfg.get("mode") == _ec.MODE_PROJECT_ESTIMATION) else None
     schedule = build_schedule(
         model, profile, tasks, summary, extra_roles=custom_role_codes,
         approval_gates=approval_gates, role_capacities=role_capacities,
+        enforce_role_cap=cap_limit,
     )
     role_days = defaultdict(float)
     for t in tasks:

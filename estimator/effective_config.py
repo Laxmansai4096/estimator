@@ -163,8 +163,13 @@ def _infer_capabilities_from_evidence(
     elif pdom == "Predictive Machine Learning":
         out["predictive_ml"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
     elif pdom in ("AI / GenAI", "Hybrid Solutions"):
-        if (classification or {}).get("ai_application_required", True) and re.search(r"\b(llm|genai|gen ai|gpt|gemini|claude|explanation|narrative|follow[- ]up question|summar)\b", combined):
+        if (classification or {}).get("ai_application_required", True) and re.search(
+            r"\b(llm|genai|gen ai|gpt|gemini|claude|explanation|plain[- ]language|narrative|follow[- ]up question|summar|ai support)\b",
+            combined,
+        ):
             out["llm"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
+        if re.search(r"\b(predictive ml|machine learning|time[- ]series model|anomaly|unusual[- ]submission|liquidity forecasting)\b", combined):
+            out["predictive_ml"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
     return out
 
 

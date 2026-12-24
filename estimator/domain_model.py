@@ -619,7 +619,7 @@ STANDARD_TASK_METADATA: Dict[str, Dict[str, Any]] = {
     "T055": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
     "T056": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
     "T057": _tm(req_caps=["multi_language"], scope="USE_CASE_SPECIFIC"),
-    "T058": _tm(req_caps=["user_interface"], tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PILOT"),
+    "T058": _tm(req_caps=["user_interface"], tiers=["PoC", "Pilot", "MVP", "Production Grade"], dep_scope="ALL"),
     # P11 Evaluation
     "T059": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
                 req_caps=["llm", "predictive_ml", "computer_vision", "speech"], op="ANY"),
@@ -794,6 +794,18 @@ def evaluate_task_applicability_decision(
             return _dec(True, "INCLUDED", "Metadata taxonomy / evidence classification required", ["documents"])
         return _dec(False, "EXCLUDED", "Excluded automatically: required capability (documents, retrieval) is not active", ["documents", "retrieval"])
 
+    if tid == "T058":
+        if ("user_interface" in active or _pval("channels") >= 1
+                or re.search(r"\b(accessibility|wcag|ui|user interface|portal|dashboard|role[- ]based)\b", req_text)):
+            return _dec(True, "INCLUDED", "Accessibility conformance for user interface", ["user_interface"])
+        return _dec(False, "EXCLUDED", "Excluded automatically: no UI/accessibility requirement", ["user_interface"])
+
+    if tid == "T080":
+        if ("llm" in active or "user_interface" in active or "conversation" in active or _pval("channels") >= 1
+                or re.search(r"\b(feedback|continuous improvement|reviewer|explanation|sign[- ]off)\b", req_text)):
+            return _dec(True, "INCLUDED", "Feedback capture and continuous-improvement loop", ["user_interface"])
+        return _dec(False, "EXCLUDED", "Excluded automatically: no user-facing feedback requirement", ["user_interface"])
+
     # 6. General capability applicability
     req_caps = list(meta.get("required_capabilities") or task.get("required_capabilities") or [])
     if req_caps:
@@ -877,19 +889,19 @@ def _infer_capability_owner(text: str) -> str:
     """Identify the dominant functional domain capability of a use case or requirement
     so USE_CASE_SPECIFIC tasks never leak across independent use cases."""
     low = (text or "").lower()
-    # Weighted domain signals: treasury-specific terms (netting, intercompany, tax clearance, liquidity)
-    # and audit-specific terms (audit evidence, workpaper, control-rule) outrank incidental words like "forecast".
+    # Weighted domain signals: treasury-specific terms (netting, intercompany, tax clearance, liquidity, entity/currency positions)
+    # and audit-specific terms (audit evidence, workpaper, control-rule) outrank incidental words.
     scores = {
         "forecasting": (
-            3 * len(re.findall(r"driver[- ]based forecast|always[- ]on.*forecast|sales outlook|version bridge|driver attribution|corporate controlling|investor relations|kpi backtest", low))
+            3 * len(re.findall(r"driver[- ]based forecast|always[- ]on.*forecast|sales outlook|version bridge|driver attribution|corporate controlling|investor relations|kpi backtest|forecasting control", low))
             + len(re.findall(r"\bforecast|\bvariance", low))
         ),
         "evidence_processing": (
-            3 * len(re.findall(r"audit evidence|workpaper|head of internal audit|control[- ]rule|two[- ]step sign|screenshot|zip file|sox control", low))
-            + len(re.findall(r"\bevidence|\baudit\b", low))
+            3 * len(re.findall(r"audit evidence|workpaper|head of internal audit|control[- ]rule|two[- ]step sign|screenshot|zip file|sox control|personal data in audit", low))
+            + len(re.findall(r"\bevidence\b|audit trail|audit control", low))
         ),
         "treasury": (
-            3 * len(re.findall(r"treasury|intercompany|netting|liquidity|tax clearance|tax approval|funding proposal|funding[- ]limit|transfer[- ]pricing|no[- ]payment|entity balance|separation[- ]of[- ]duties", low))
+            3 * len(re.findall(r"treasury|intercompany|netting|liquidity|tax clearance|tax approval|funding proposal|funding[- ]limit|transfer[- ]pricing|no[- ]payment|entity balance|positions per entity|entity and currency|separation[- ]of[- ]duties", low))
             + len(re.findall(r"cash[- ]flow", low))
         ),
     }
@@ -965,21 +977,27 @@ def map_task_requirements(task: Dict[str, Any], requirements: List[Dict[str, Any
     if role in ("PM", "SA", "SEC", "SRE", "APE") or meta.get("mandatory"):
         label = "MANDATORY-GOVERNANCE" if meta.get("scope") == "PROJECT_SHARED" else "MANDATORY-DELIVERY"
         return [label], task.get("inclusion_reason") or "Mandatory foundational / delivery / governance activity"
+    req_caps = meta.get("required_capabilities") or []
+    if req_caps:
+        return [f"CAPABILITY:{req_caps[0]}"], task.get("inclusion_reason") or f"Required by active capability ({', '.join(req_caps)})"
+    if phase in ("P03", "P06", "P08", "P10", "P11", "P13", "P14", "P15", "P17"):
+        label = "MANDATORY-GOVERNANCE" if meta.get("scope") == "PROJECT_SHARED" else "MANDATORY-DELIVERY"
+        return [label], task.get("inclusion_reason") or f"Standard delivery/foundation activity in phase {phase}"
     return [], task.get("inclusion_reason") or ""
 
 
 def map_task_requirements_detail(task: Dict[str, Any], requirements: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Return structured requirement traceability metadata for Phase 7."""
+    """Return structured requirement traceability metadata for Phase 4 & 7."""
     refs, reason = map_task_requirements(task, requirements)
     tid = str(task.get("task_id") or "")
     if str(task.get("source") or "").startswith("Manual"):
-        mtype, conf = "MANUAL", 1.0
-    elif refs == ["MANDATORY-GOVERNANCE"]:
-        mtype, conf = "MANDATORY_DEPENDENCY", 0.95
+        mtype, conf = "APPROVED_MANUAL_JUSTIFICATION", 1.0
+    elif refs == ["MANDATORY-GOVERNANCE"] or (refs and refs[0].startswith("CAPABILITY:")):
+        mtype, conf = "MANDATORY_DEPENDENCY", 0.90
     elif refs == ["MANDATORY-DELIVERY"]:
         mtype, conf = ("SHARED_FOUNDATION" if tid in SHARED_TASK_IDS else "MANDATORY_DEPENDENCY"), 0.85
     elif refs:
-        mtype, conf = "DIRECT", (0.95 if str(tid).startswith(("CF-", "EI-")) else 0.75)
+        mtype, conf = "DIRECT_REQUIREMENT", (0.95 if str(tid).startswith(("CF-", "EI-")) else 0.75)
     else:
         mtype, conf = "UNRESOLVED", 0.0
     return {"requirement_refs": refs, "mapping_type": mtype, "mapping_reason": reason, "mapping_confidence": conf}
@@ -1031,16 +1049,15 @@ def classify_requirement_ownership(
         elif len(explicit_ucs) > 1:
             scope, primary, app, conf = "CROSS_USE_CASE", explicit_ucs[0], explicit_ucs, 0.85
         else:
-            # Explicit shared security/governance check before capability fallback when no UC marker is present
-            if re.search(r"\b(shared|security|sso|rbac|managed identit|key vault|audit log|landing zone|ci/cd|governance|qsirt|hld)\b", text) and not re.search(r"\b(treasury|netting|forecast|workpaper|screenshot|zip file)\b", text):
+            # Explicit shared security/governance check ONLY when no domain-specific UC signal is present
+            cap_owner = _infer_capability_owner(text)
+            cap_ucs = [u for u in uc_names if uc_cap_map.get(u) == cap_owner] if cap_owner else []
+            if len(cap_ucs) == 1:
+                scope, primary, app, conf = "USE_CASE_SPECIFIC", cap_ucs[0], cap_ucs, 0.8
+            elif re.search(r"\b(shared|identity and access|sso|rbac|managed identit|key vault|audit log|landing zone|ci/cd|governance|qsirt|hld|non-production deployment|role-based user)\b", text):
                 scope, primary, app, conf = "PROJECT_SHARED", "SHARED", list(uc_names), 0.85
             else:
-                cap_owner = _infer_capability_owner(text)
-                cap_ucs = [u for u in uc_names if uc_cap_map.get(u) == cap_owner] if cap_owner else []
-                if len(cap_ucs) == 1:
-                    scope, primary, app, conf = "USE_CASE_SPECIFIC", cap_ucs[0], cap_ucs, 0.8
-                else:
-                    scope, primary, app, conf = "UNRESOLVED_SCOPE", "", [], 0.3
+                scope, primary, app, conf = "UNRESOLVED_SCOPE", "", [], 0.3
         out.append({
             "requirement_id": r.get("ref") or r.get("id"),
             "primary_use_case_id": primary,
