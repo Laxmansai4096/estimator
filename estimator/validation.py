@@ -177,7 +177,53 @@ def validate_estimate(
                 "AI Workstream",
                 "Verify AI task applicability gates and active capabilities.")
 
-    # 16. Maturity classification
+    # 16. Named enterprise validation rules (Section 10)
+    def add_id(issue_id: str, severity: str, category: str, desc: str, target: str, fix: str) -> None:
+        issues.append({
+            "issue_id": issue_id, "severity": severity, "category": category,
+            "description": desc, "affected": target, "recommendation": fix,
+        })
+
+    # VAL-DUPLICATE-001: duplicate active task IDs
+    seen_ids, dup_ids = set(), []
+    for t in active_tasks:
+        tid = t.get("task_id")
+        if tid in seen_ids:
+            dup_ids.append(tid)
+        seen_ids.add(tid)
+    if dup_ids:
+        add_id("VAL-DUPLICATE-001", "CRITICAL", "Duplicate Tasks",
+               f"Duplicate active task ID(s) detected: {', '.join(sorted(set(str(x) for x in dup_ids)))}.",
+               ", ".join(sorted(set(str(x) for x in dup_ids))),
+               "Remove duplicate task entries so effort is not double-counted.")
+
+    # VAL-REPORT-001: summary delivery vs sum of active non-P18 tasks
+    non_pm_sum = round(sum(float(t.get("effort_days") or 0) for t in active_tasks if t.get("phase") != "P18"), 1)
+    rep_del = round(float((result.get("summary") or {}).get("delivery") or 0), 1)
+    if abs(non_pm_sum - rep_del) > 0.3:
+        add_id("VAL-REPORT-001", "CRITICAL", "Report Reconciliation",
+               f"Delivery summary ({rep_del} PD) disagrees with sum of active non-P18 tasks ({non_pm_sum} PD).",
+               "Summary / Tasks", "Recalculate estimate to reconcile worksheet totals.")
+
+    # VAL-SHARED-001: use-case-specific task mistakenly marked PROJECT_SHARED
+    bad_shared = [t["task_id"] for t in active_tasks
+                  if t.get("task_scope") == "PROJECT_SHARED" and str(t.get("task_id") or "").startswith("CF-")]
+    if bad_shared:
+        add_id("VAL-SHARED-001", "HIGH", "Shared Task Misclassification",
+               f"Use-case-specific task(s) marked PROJECT_SHARED: {', '.join(bad_shared)}.",
+               ", ".join(bad_shared), "Reclassify these tasks as USE_CASE_SPECIFIC.")
+
+    # VAL-USECASE-001: cross-use-case task leakage check inside a split project
+    owner_cap = (prof.get("_owner_capability") or {}).get("value") if isinstance(prof.get("_owner_capability"), dict) else prof.get("_owner_capability")
+    if owner_cap:
+        leaked_cf = [t["task_id"] for t in active_tasks
+                     if str(t.get("task_id") or "").startswith("CF-") and t.get("capability") and t.get("capability") != owner_cap]
+        if leaked_cf:
+            add_id("VAL-USECASE-001", "CRITICAL", "Cross-Use-Case Task Leakage",
+                   f"Task(s) belonging to another capability/use case are active inside '{owner_cap}': {', '.join(leaked_cf)}.",
+                   ", ".join(leaked_cf), "Remove tasks that belong to other independent use cases.")
+
+    # 17. Maturity classification
     critical_n = sum(1 for i in issues if i["severity"] == "CRITICAL")
     high_n = sum(1 for i in issues if i["severity"] == "HIGH")
     if critical_n > 0:

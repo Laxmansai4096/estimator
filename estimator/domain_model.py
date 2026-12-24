@@ -120,8 +120,34 @@ AI_TASK_GATES: Dict[str, Dict[str, Any]] = {
              "required_capabilities": ["llm", "retrieval", "predictive_ml", "computer_vision", "speech", "documents"]},
     "T027": {"name": "AI platform / model endpoint provisioning", "domain": "AI",
              "required_capabilities": ["llm", "retrieval", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
+    "T032": {"name": "Document parsing and layout extraction", "domain": "AI",
+             "required_capabilities": ["documents"]},
+    "T033": {"name": "Document chunking pipeline", "domain": "AI",
+             "required_capabilities": ["retrieval"]},
+    "T034": {"name": "Metadata taxonomy and enrichment", "domain": "AI",
+             "required_capabilities": ["documents", "retrieval"]},
+    "T035": {"name": "Embedding pipeline build", "domain": "AI",
+             "required_capabilities": ["retrieval"]},
+    "T037": {"name": "Vector index configuration", "domain": "AI",
+             "required_capabilities": ["retrieval"]},
+    "T038": {"name": "Hybrid / semantic retrieval build", "domain": "AI",
+             "required_capabilities": ["retrieval"]},
+    "T039": {"name": "Reranking and query rewriting", "domain": "AI",
+             "required_capabilities": ["retrieval"]},
+    "T040": {"name": "Retrieval access-control filtering", "domain": "AI",
+             "required_capabilities": ["retrieval"]},
+    "T041": {"name": "Retrieval tuning against golden set", "domain": "AI",
+             "required_capabilities": ["retrieval"]},
     "T042": {"name": "AI model selection and benchmarking", "domain": "AI",
              "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
+    "T046": {"name": "Grounding and source attribution", "domain": "AI",
+             "required_capabilities": ["retrieval", "documents", "llm"]},
+    "T049": {"name": "Fine-tuning feasibility assessment", "domain": "AI",
+             "required_capabilities": ["fine_tuning"]},
+    "T050": {"name": "Fine-tuning execution and training runs", "domain": "AI",
+             "required_capabilities": ["fine_tuning"]},
+    "T051": {"name": "Adapted model evaluation vs baseline", "domain": "AI",
+             "required_capabilities": ["fine_tuning"]},
     "T064": {"name": "Responsible AI impact assessment", "domain": "AI",
              "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "agents", "fine_tuning"]},
     "T066": {"name": "Bias, fairness and representational-harm testing", "domain": "AI",
@@ -130,6 +156,8 @@ AI_TASK_GATES: Dict[str, Dict[str, Any]] = {
              "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
     "T074": {"name": "Model / prompt registry and versioning", "domain": "AI",
              "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
+    "T075": {"name": "Index refresh and incremental sync", "domain": "AI",
+             "required_capabilities": ["retrieval"]},
     "T079": {"name": "Model quality and drift monitoring", "domain": "AI",
              "required_capabilities": ["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"]},
 }
@@ -502,43 +530,76 @@ APPROVAL_GATE_PATTERN = r"\bqsirt\b|\bhld approval\b|high[- ]level design.*appro
 
 def detect_approval_gates(text: str, duration_weeks: float) -> Dict[str, Any]:
     """Detect mandatory approval gates (e.g. QSIRT, HLD approval, security approval)
-    and check whether the planned delivery duration leaves enough time after the gate."""
+    and check whether the planned delivery duration leaves enough time after the gate.
+    Never assumes a fixed lead time unless explicitly stated in text."""
     low = (text or "").lower()
     gates = []
     if "qsirt" in low:
-        gates.append({"gate": "QSIRT Security Approval", "typical_lead_weeks": 4})
+        m = re.search(r"qsirt[^.\n]{0,40}?(\d+)\s*week", low)
+        lead = int(m.group(1)) if m else 4
+        gates.append({"gate": "QSIRT Security Approval", "typical_lead_weeks": lead, "confirmed_lead_time": bool(m)})
     if re.search(r"\bhld\b.*approv|high[- ]level design.*approv", low):
-        gates.append({"gate": "High-Level Design (HLD) Approval", "typical_lead_weeks": 1})
+        gates.append({"gate": "High-Level Design (HLD) Approval", "typical_lead_weeks": 1, "confirmed_lead_time": False})
     if re.search(r"architecture review board|\barb\b", low):
-        gates.append({"gate": "Architecture Review Board (ARB)", "typical_lead_weeks": 1})
+        gates.append({"gate": "Architecture Review Board (ARB)", "typical_lead_weeks": 1, "confirmed_lead_time": False})
     if not gates and re.search(APPROVAL_GATE_PATTERN, low):
-        gates.append({"gate": "Mandatory Security / Governance Approval", "typical_lead_weeks": 2})
+        gates.append({"gate": "Mandatory Security / Governance Approval", "typical_lead_weeks": 2, "confirmed_lead_time": False})
 
     max_lead = max((g["typical_lead_weeks"] for g in gates), default=0)
     conflict = bool(gates and duration_weeks and max_lead >= duration_weeks * 0.6)
+    alt_weeks = round(max_lead + max(4.0, duration_weeks * 0.6), 1) if conflict else duration_weeks
     return {
         "gates": gates,
+        "lead_time_uncertain": any(not g["confirmed_lead_time"] for g in gates),
         "dependency_chain": [
             "Requirements", "High-Level Design",
             *[g["gate"] for g in gates],
-            "Dependent Implementation", "Testing", "PoC Acceptance",
+            "Environment Access", "Dependent Implementation", "Testing", "PoC Acceptance",
         ] if gates else [],
         "max_lead_weeks": max_lead,
         "schedule_conflict": conflict,
+        "alternative_duration_weeks": alt_weeks,
+        "scenarios": [
+            {"scenario": "Approval completed before start", "estimated_weeks": duration_weeks},
+            {"scenario": "Approval runs within timeline", "estimated_weeks": alt_weeks},
+            {"scenario": "Approval delayed (+2 weeks)", "estimated_weeks": round(alt_weeks + 2, 1)},
+        ] if gates else [],
         "conflict_note": (
-            f"Approval gate(s) ({', '.join(g['gate'] for g in gates)}) typically take ~{max_lead} week(s), "
-            f"leaving insufficient implementation time inside a {duration_weeks:g}-week plan."
+            f"Approval gate(s) ({', '.join(g['gate'] for g in gates)}) may require ~{max_lead} week(s) "
+            f"(leaving insufficient implementation time inside a {duration_weeks:g}-week plan). "
+            f"Suggested feasible alternative: ~{alt_weeks:g} weeks or complete approval before project start."
             if conflict else ""
         ),
     }
 
 
-def select_requirement_specific_tasks(requirements: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Derive specialized candidate tasks directly from requirement text (Problem 3)."""
+def _infer_capability_owner(text: str) -> str:
+    """Identify the dominant functional domain capability of a use case or requirement
+    so USE_CASE_SPECIFIC tasks never leak across independent use cases."""
+    low = (text or "").lower()
+    scores = {
+        "forecasting": len(re.findall(r"forecast|sales outlook|driver[- ]based|variance|version bridge|backtest|investor relations", low)),
+        "evidence_processing": len(re.findall(r"audit|evidence|control[- ]rule|workpaper|screenshot|zip file|sox|compliance control|two[- ]step sign", low)),
+        "treasury": len(re.findall(r"treasury|netting|intercompany|liquidity|cash[- ]flow|funding proposal|transfer[- ]pricing|tax approval|no[- ]payment", low)),
+    }
+    best, val = max(scores.items(), key=lambda x: x[1])
+    return best if val > 0 else ""
+
+
+def select_requirement_specific_tasks(
+    requirements: List[Dict[str, Any]],
+    *,
+    owner_capability: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Derive specialized candidate tasks directly from requirement text (Problem 3 & 5).
+    When owner_capability is specified (e.g. inside a split single-use-case project),
+    ONLY tasks owned by that capability are selected — preventing cross-use-case leakage."""
     if not requirements:
         return []
     out = []
     for t in CORPORATE_FINANCE_TASKS:
+        if owner_capability and t.get("capability") != owner_capability:
+            continue
         pat = t["pattern"]
         refs = [
             r["ref"] for r in requirements
@@ -622,7 +683,7 @@ def decompose_use_cases(
 
     def match_uc(text: str) -> str:
         low = (text or "").lower()
-        best_name, best_hits = "SHARED", 0
+        best_name, best_hits = "UNRESOLVED", 0
         for name in uc_names:
             n_low = name.lower()
             if n_low in low:
@@ -631,7 +692,13 @@ def decompose_use_cases(
             hits = sum(1 for w in words if w in low)
             if hits > best_hits:
                 best_hits, best_name = hits, name
+        if best_hits == 0:
+            # Explicit shared infrastructure / security / governance check only!
+            if re.search(r"security|sso|rbac|managed identit|key vault|audit log|landing zone|ci/cd|governance|monitoring|qsirt|hld|shared", low):
+                return "SHARED"
         return best_name
+
+    buckets["UNRESOLVED"] = {"use_case": "UNRESOLVED_SCOPE", "requirements": [], "task_ids": [], "effort_days": 0.0}
 
     req_to_uc: Dict[str, str] = {}
     for r in requirements:

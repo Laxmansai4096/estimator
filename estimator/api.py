@@ -1208,6 +1208,7 @@ def tailoring_accept(body: TailorAccept, s: store.Scope = Depends(editable_scope
 def split_use_cases(s: store.Scope = Depends(editable_scope), user=Depends(current_user)):
     """Create one independent project per detected use case, copy only its requirements
     (plus shared requirements), set usecases=1, and calculate each use case's own estimate."""
+    from . import domain_model
     ests = store.list_estimates(s)
     if not ests:
         raise HTTPException(400, "Calculate an estimate first so use cases are detected.")
@@ -1239,7 +1240,14 @@ def split_use_cases(s: store.Scope = Depends(editable_scope), user=Depends(curre
         new_prof["usecases"] = {"value": 1, "source": "architect", "evidence": f"Split from {parent['name']} ({uc_name})"}
         new_prof.pop("_scope", None)
         uc_refs = set(uc.get("requirements") or [])
+        owner_cap = domain_model._infer_capability_owner(uc_name + " " + " ".join(
+            f"{r.get('title', '')} {r.get('description', '')}" for r in all_reqs if r.get("ref") in uc_refs
+        ))
+        if owner_cap:
+            new_prof["_owner_capability"] = {"value": owner_cap, "source": "system"}
+        # Strict requirement ownership: ONLY this use case's requirements + explicitly shared security/governance requirements
         keep_reqs = [r for r in all_reqs if r.get("kind") == "profile" or r.get("ref") in uc_refs or r.get("ref") in shared_refs]
+        old_to_new_rid: Dict[str, str] = {}
         intake_lines = [f"Use Case: {uc_name}", f"Parent project: {parent['name']}"]
         for r in keep_reqs:
             if r.get("kind") != "profile":
@@ -1252,8 +1260,17 @@ def split_use_cases(s: store.Scope = Depends(editable_scope), user=Depends(curre
                 "ref": r["ref"], "title": r["title"], "description": r["description"],
                 "category": r.get("category", "Functional"), "priority": r.get("priority", "Must"),
             })
+            old_to_new_rid[r["id"]] = rid
             store.update_requirement(cs, rid, status=r.get("status", "open"), confidence=float(r.get("confidence") or 0.5),
                                      rubric=r.get("rubric") or {}, source_verified=int(r.get("source_verified", 1)))
+        # Copy unresolved & answered clarification questions belonging to this use case's requirements (fixes empty Open questions sheet!)
+        for q in store.list_client_questions(s):
+            old_rid = q.get("requirement_id") or ""
+            if old_rid in old_to_new_rid or not old_rid:
+                store.add_client_question(cs, old_to_new_rid.get(old_rid, ""), q.get("dimension", ""),
+                                          q["question"], q.get("why", ""), q.get("options") or [],
+                                          q.get("assumption_if_unknown", ""), q.get("owner", "client_business"),
+                                          q.get("category", ""), q.get("priority", "High"))
         est_out = create_estimate(quick=1, s=cs)
         created.append({
             "project_id": cs.project_id,
@@ -1295,12 +1312,15 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
     custom_role_codes = [r["code"] for r in _custom_roles(s)]
     base_adds = [x for x in t.get("add", []) if x.get("accepted")]
     existing_add_ids = {x.get("task_id") for x in base_adds}
-    derived_adds = [x for x in domain_model.select_requirement_specific_tasks(all_reqs) if x.get("task_id") not in existing_add_ids]
+    owner_cap = (((proj_obj.get("profile") or {}).get("_owner_capability") or {}).get("value") or None)
+    derived_adds = [x for x in domain_model.select_requirement_specific_tasks(all_reqs, owner_capability=owner_cap) if x.get("task_id") not in existing_add_ids]
+    scope_caps = (scope or {}).get("capabilities") if scope else None
     tailoring = {"add": base_adds + derived_adds,
                  "remove": [x for x in t.get("remove", []) if x.get("accepted")],
                  "excluded_roles": excluded_roles,
                  "excluded_phases": excluded_phases,
                  "custom_role_codes": custom_role_codes,
+                 "capabilities": scope_caps,
                  "classification": classification,
                  "security_audit": sec_audit,
                  "approval_gates": approval_gates,
