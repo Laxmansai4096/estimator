@@ -1217,20 +1217,32 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
     from . import domain_model
     proj_obj = store.get_project(s)
     corpus_text = (proj_obj.get("intake_text") or "") + "\n" + "\n".join(d["text"] for d in store.list_documents(s))
+    all_reqs = store.list_requirements(s)
     classification = domain_model.classify_solution(corpus_text) if corpus_text.strip() else None
     sec_audit = domain_model.extract_security_controls(corpus_text) if corpus_text.strip() else None
     crit_q = sum(1 for q in rq.ensure_question_priorities(s) if q.get("status") == "open" and q.get("priority") == "Blocker")
+    unverified_reqs = [r["ref"] for r in all_reqs if r.get("kind") != "profile" and not r.get("source_verified", 1)]
+    approval_gates = domain_model.detect_approval_gates(corpus_text, float(profile.get("duration_weeks") or 0)) if corpus_text.strip() else None
+    assumed_params = _assumed_parameters(s)
     t = proj_obj["tailoring"] or {}
     excluded_roles = _excluded_roles(s, model)
     excluded_phases = _excluded_phases(s, model)
     custom_role_codes = [r["code"] for r in _custom_roles(s)]
-    tailoring = {"add": [x for x in t.get("add", []) if x.get("accepted")],
+    base_adds = [x for x in t.get("add", []) if x.get("accepted")]
+    existing_add_ids = {x.get("task_id") for x in base_adds}
+    derived_adds = [x for x in domain_model.select_requirement_specific_tasks(all_reqs) if x.get("task_id") not in existing_add_ids]
+    tailoring = {"add": base_adds + derived_adds,
                  "remove": [x for x in t.get("remove", []) if x.get("accepted")],
                  "excluded_roles": excluded_roles,
                  "excluded_phases": excluded_phases,
                  "custom_role_codes": custom_role_codes,
                  "classification": classification,
                  "security_audit": sec_audit,
+                 "approval_gates": approval_gates,
+                 "requirements": all_reqs,
+                 "scope_lists": (_scope(s) or {}).get("lists") if _scope(s) else None,
+                 "unverified_requirements": unverified_reqs,
+                 "assumed_parameters": assumed_params,
                  "unresolved_critical_questions": crit_q}
     # fit the task list to the kind of solution: leave out library work it has no use for, add work the library lacks
     scope = _scope(s)

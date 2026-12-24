@@ -202,9 +202,14 @@ def compute_for_domain(
     sections: Dict[str, Any] = {}
     metrics: List[Dict[str, Any]] = []
     if has_llm:
-        genai_rows = compute(inputs, ha_multiplier=ha_multiplier)
+        safe_inputs = dict(inputs)
         if not has_rag:
-            genai_rows = [r for r in genai_rows if r["category"] != "Knowledge"]
+            safe_inputs["docs"] = 0
+            safe_inputs["chunks_per_doc"] = 0
+            safe_inputs["top_k"] = 0
+        genai_rows = compute(safe_inputs, ha_multiplier=ha_multiplier)
+        if not has_rag:
+            genai_rows = [r for r in genai_rows if r["category"] != "Knowledge" and r["metric"] != "Year 2 searchable index"]
         sections["genai"] = genai_rows
         metrics.extend(genai_rows)
     if has_int:

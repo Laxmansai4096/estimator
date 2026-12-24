@@ -135,13 +135,17 @@ def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
         role_excluded = role in excluded_roles
         phase_excluded = t["phase"] in excluded_phases
         ai_allowed, ai_reason, ai_cap = domain_model.gate_ai_task(tid, capabilities)
-        excluded = tid in removed or role_excluded or phase_excluded or not ai_allowed
+        prod_blocked = bool(capabilities is not None and p.get("tier") == "PoC" and tid in domain_model.PRODUCTION_ONLY_TASKS)
+        excluded = tid in removed or role_excluded or phase_excluded or not ai_allowed or prod_blocked
         excluded_by = ""
         if tid in removed:
             excl_reason = removed.get(tid, "")
             excluded_by = "automatic" if excl_reason.startswith(("Not needed:", "Excluded automatically:")) else "user"
         elif not ai_allowed:
             excl_reason = ai_reason
+            excluded_by = "automatic"
+        elif prod_blocked:
+            excl_reason = f"Excluded automatically: production-only task ({domain_model.PRODUCTION_ONLY_TASKS[tid]}) not applicable for PoC tier"
             excluded_by = "automatic"
         elif phase_excluded:
             ph_name = model["phases"].get(t["phase"], {}).get("name", t["phase"])
@@ -155,7 +159,10 @@ def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
             excl_reason = ""
         task_scope = t.get("task_scope") or ("PROJECT_SHARED" if tid in domain_model.SHARED_TASK_IDS else "USE_CASE_SPECIFIC")
         cap = t.get("capability") or (ai_cap if tid in domain_model.AI_TASK_GATES else "")
-        incl_reason = "" if excluded else (t.get("inclusion_reason") or ai_reason or ("Standard library task" if t["source"] == "Library" else t.get("rationale", "")))
+        req_refs, mapped_reason = (
+            ([], "") if excluded else domain_model.map_task_requirements(t, tailoring.get("requirements") or [])
+        )
+        incl_reason = "" if excluded else (t.get("inclusion_reason") or mapped_reason or ai_reason or ("Standard library task" if t["source"] == "Library" else t.get("rationale", "")))
         effort = 0.0 if excluded else xround(float(t["base_days"]) * pf * sf * um * cplx, 2)
         rows.append({
             "task_id": t.get("task_id"), "phase": t["phase"], "phase_name": model["phases"][t["phase"]]["name"],
@@ -168,7 +175,7 @@ def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
             "excluded": excluded, "exclusion_reason": excl_reason, "excluded_by": excluded_by,
             "inclusion_reason": incl_reason, "capability": cap, "task_scope": task_scope,
             "dependencies": t.get("dependencies", []),
-            "rationale": t.get("rationale", ""), "requirement_refs": t.get("requirement_refs", []),
+            "rationale": t.get("rationale", ""), "requirement_refs": req_refs,
         })
     return rows
 
@@ -693,13 +700,22 @@ def run_estimate(model, profile, tailoring=None, uncertainty=None) -> Dict[str, 
     }
     result["ai_workstream"] = ai_workstream(result, model)
     result["non_ai_workstream"] = non_ai_workstream(result, model)
-    from . import validation as _val
+    from . import domain_model as _dm, validation as _val
+    tl = tailoring or {}
+    uc_breakdown = _dm.decompose_use_cases(tl.get("requirements") or [], tasks, tl.get("scope_lists"))
+    approval_gates = tl.get("approval_gates")
+    result["use_case_breakdown"] = uc_breakdown
+    result["approval_gates"] = approval_gates
     result["validation"] = _val.validate_estimate(
         result,
-        classification=(tailoring or {}).get("classification"),
-        capabilities=(tailoring or {}).get("capabilities"),
-        security_audit=(tailoring or {}).get("security_audit"),
-        unresolved_critical_questions=int((tailoring or {}).get("unresolved_critical_questions") or 0),
-        parameter_conflicts=(tailoring or {}).get("parameter_conflicts"),
+        classification=tl.get("classification"),
+        capabilities=tl.get("capabilities"),
+        security_audit=tl.get("security_audit"),
+        unresolved_critical_questions=int(tl.get("unresolved_critical_questions") or 0),
+        parameter_conflicts=tl.get("parameter_conflicts"),
+        approval_gates=approval_gates,
+        unverified_requirements=tl.get("unverified_requirements"),
+        use_case_breakdown=uc_breakdown,
+        assumed_parameters=tl.get("assumed_parameters"),
     )
     return result

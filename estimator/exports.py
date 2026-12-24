@@ -226,6 +226,12 @@ def estimate_workbook(client: str, project: str, est: Dict[str, Any], reqs, assu
                [[t.get("task_id", ""), t.get("phase", ""), t.get("task", ""), t.get("primary_role", ""),
                  t.get("capability", ""), t.get("exclusion_reason", ""), t.get("excluded_by", "")] for t in excl_tasks],
                [10, 8, 52, 10, 20, 56, 12])
+    uc_bd = r.get("use_case_breakdown") or []
+    if uc_bd:
+        _sheet(wb, "Use-case breakdown", ["Use case", "Requirements", "Task count", "Task IDs", "Direct Effort (PD)"],
+               [[u.get("use_case", ""), ", ".join(u.get("requirements") or []), len(u.get("task_ids") or []),
+                 ", ".join(str(x) for x in (u.get("task_ids") or [])), u.get("effort_days", 0.0)] for u in uc_bd],
+               [36, 32, 12, 50, 18])
     val = r.get("validation")
     if isinstance(val, dict):
         v_rows = [[

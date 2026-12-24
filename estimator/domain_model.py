@@ -439,3 +439,217 @@ def select_domain_tasks(domain: str, capabilities: Optional[Dict[str, Any]] = No
             selected.append(dict(t, source="Enterprise Integration Library",
                                  inclusion_reason=f"Required by active capability: {', '.join(sorted(active & req)) or domain}"))
     return selected
+
+
+# --------------------------------------------------------------------------- Requirement-specific domain tasks (QIAGEN / Finance / Audit / Treasury)
+CORPORATE_FINANCE_TASKS: List[Dict[str, Any]] = [
+    # UC-001: Driver-based forecasting
+    {"task_id": "CF-001", "phase": "P08", "task": "Driver-based forecasting logic and calculation engine",
+     "pattern": r"driver[- ]based forecast|forecasting logic|forecast model|rolling forecast",
+     "primary_role": "DE", "support_roles": ["BA", "SWE"], "base_days": 6.0, "scale_driver": "USECASES",
+     "uplift": "NONE", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "forecasting",
+     "dependencies": []},
+    {"task_id": "CF-002", "phase": "P10", "task": "Deterministic calculation, scenario and version comparison",
+     "pattern": r"version comparison|deterministic calc|scenario comparison|variance analysis",
+     "primary_role": "SWE", "support_roles": ["BA"], "base_days": 4.0, "scale_driver": "USECASES",
+     "uplift": "NONE", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "forecasting",
+     "dependencies": ["CF-001"]},
+    {"task_id": "CF-003", "phase": "P10", "task": "Forecast source traceability and audit trail",
+     "pattern": r"forecast traceability|lineage|source attribution|traceability",
+     "primary_role": "SWE", "support_roles": ["DE"], "base_days": 3.0, "scale_driver": "NONE",
+     "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "forecasting",
+     "dependencies": ["CF-001"]},
+    # UC-002: Audit evidence & controls
+    {"task_id": "CF-010", "phase": "P06", "task": "Multi-format audit evidence ingestion (screenshots, ZIP files, documents)",
+     "pattern": r"audit evidence|evidence ingestion|zip file|screenshots?|control evidence",
+     "primary_role": "DE", "support_roles": ["SWE"], "base_days": 5.0, "scale_driver": "DATASOURCES",
+     "uplift": "NONE", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "evidence_processing",
+     "dependencies": []},
+    {"task_id": "CF-011", "phase": "P08", "task": "Audit evidence mapping and control-rule validation",
+     "pattern": r"control[- ]rule|evidence mapping|audit control|sox control|compliance control",
+     "primary_role": "SWE", "support_roles": ["BA", "SEC"], "base_days": 5.0, "scale_driver": "USECASES",
+     "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "evidence_processing",
+     "dependencies": ["CF-010"]},
+    {"task_id": "CF-012", "phase": "P11", "task": "Evidence traceability and reviewer sign-off verification",
+     "pattern": r"evidence traceability|audit trail|evidence verification|audit evidence",
+     "primary_role": "QA", "support_roles": ["BA"], "base_days": 3.0, "scale_driver": "NONE",
+     "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "evidence_processing",
+     "dependencies": ["CF-011"]},
+    # UC-003: Treasury & tax approval workflows
+    {"task_id": "CF-020", "phase": "P08", "task": "Treasury netting logic and cash-flow calculations",
+     "pattern": r"treasury|netting logic|cash[- ]flow|intercompany netting",
+     "primary_role": "SWE", "support_roles": ["DE", "BA"], "base_days": 5.0, "scale_driver": "USECASES",
+     "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "treasury",
+     "dependencies": []},
+    {"task_id": "CF-021", "phase": "P10", "task": "Tax and treasury approval workflow orchestration",
+     "pattern": r"tax approval|approval workflow|treasury approval|sign[- ]off workflow",
+     "primary_role": "SWE", "support_roles": ["BA", "SEC"], "base_days": 4.0, "scale_driver": "PERSONAS",
+     "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "treasury",
+     "dependencies": ["CF-020"]},
+]
+
+# Tasks that are production-only and should be flagged/gated in PoC tier (Problem 7)
+PRODUCTION_ONLY_TASKS = {
+    "T077": "Production deployment / cutover",
+    "T079": "Production quality and drift monitoring",
+    "T080": "Production FinOps / cost optimisation",
+    "T088": "Production hypercare and SLA handover",
+}
+
+# Approval-gate detection (Problem 6)
+APPROVAL_GATE_PATTERN = r"\bqsirt\b|\bhld approval\b|high[- ]level design.*approv|architecture review board|\bsecurity approval\b|\bcab\b|change advisory"
+
+
+def detect_approval_gates(text: str, duration_weeks: float) -> Dict[str, Any]:
+    """Detect mandatory approval gates (e.g. QSIRT, HLD approval, security approval)
+    and check whether the planned delivery duration leaves enough time after the gate."""
+    low = (text or "").lower()
+    gates = []
+    if "qsirt" in low:
+        gates.append({"gate": "QSIRT Security Approval", "typical_lead_weeks": 4})
+    if re.search(r"\bhld\b.*approv|high[- ]level design.*approv", low):
+        gates.append({"gate": "High-Level Design (HLD) Approval", "typical_lead_weeks": 1})
+    if re.search(r"architecture review board|\barb\b", low):
+        gates.append({"gate": "Architecture Review Board (ARB)", "typical_lead_weeks": 1})
+    if not gates and re.search(APPROVAL_GATE_PATTERN, low):
+        gates.append({"gate": "Mandatory Security / Governance Approval", "typical_lead_weeks": 2})
+
+    max_lead = max((g["typical_lead_weeks"] for g in gates), default=0)
+    conflict = bool(gates and duration_weeks and max_lead >= duration_weeks * 0.6)
+    return {
+        "gates": gates,
+        "dependency_chain": [
+            "Requirements", "High-Level Design",
+            *[g["gate"] for g in gates],
+            "Dependent Implementation", "Testing", "PoC Acceptance",
+        ] if gates else [],
+        "max_lead_weeks": max_lead,
+        "schedule_conflict": conflict,
+        "conflict_note": (
+            f"Approval gate(s) ({', '.join(g['gate'] for g in gates)}) typically take ~{max_lead} week(s), "
+            f"leaving insufficient implementation time inside a {duration_weeks:g}-week plan."
+            if conflict else ""
+        ),
+    }
+
+
+def select_requirement_specific_tasks(requirements: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Derive specialized candidate tasks directly from requirement text (Problem 3)."""
+    if not requirements:
+        return []
+    out = []
+    for t in CORPORATE_FINANCE_TASKS:
+        pat = t["pattern"]
+        refs = [
+            r["ref"] for r in requirements
+            if r.get("kind") != "profile" and re.search(pat, f"{r.get('title', '')} {r.get('description', '')}".lower())
+        ]
+        if refs:
+            clean = {k: v for k, v in t.items() if k != "pattern"}
+            clean["requirement_refs"] = refs
+            clean["source"] = "Requirement-derived"
+            clean["inclusion_reason"] = f"Derived from requirement(s): {', '.join(refs)}"
+            out.append(clean)
+    return out
+
+
+# --------------------------------------------------------------------------- Requirement-to-task traceability (Problem 2)
+def map_task_requirements(task: Dict[str, Any], requirements: List[Dict[str, Any]]) -> Tuple[List[str], str]:
+    """Deterministically link a task to matching requirement refs, or label it as mandatory
+    governance/delivery work so no active task is silently untraced."""
+    existing = [x for x in (task.get("requirement_refs") or []) if x]
+    if existing:
+        return existing, task.get("inclusion_reason") or f"Linked to {', '.join(existing)}"
+    tid = str(task.get("task_id") or "")
+    phase = str(task.get("phase") or "")
+    role = str(task.get("primary_role") or "")
+    if phase == "P18" or tid in ("T001", "T002", "T003"):
+        return ["MANDATORY-GOVERNANCE"], task.get("inclusion_reason") or "Mandatory governance / mobilisation activity"
+
+    func_reqs = [r for r in (requirements or []) if r.get("kind") != "profile" and r.get("ref")]
+    if func_reqs:
+        # Score by token overlap between task text and requirement title/description
+        t_words = {w for w in re.findall(r"[a-z]{4,}", str(task.get("task") or "").lower())}
+        t_words -= {"build", "design", "setup", "with", "from", "that", "this", "plan", "test", "testing", "data", "model", "layer"}
+        scored = []
+        for r in func_reqs:
+            r_text = f"{r.get('title', '')} {r.get('description', '')}".lower()
+            r_words = {w for w in re.findall(r"[a-z]{4,}", r_text)}
+            hits = len(t_words & r_words)
+            if phase == "P12" and ("security" in str(r.get("category", "")).lower() or re.search(r"security|rbac|sso|encrypt|audit|privacy|compliance", r_text)):
+                hits += 2
+            if phase in ("P03", "P06") and re.search(r"ingest|document|data|extract|source|parse|pipeline", r_text):
+                hits += 1
+            if phase in ("P11", "P15") and re.search(r"test|accept|eval|accuracy|validat|parity|uat", r_text):
+                hits += 1
+            if hits > 0:
+                scored.append((hits, r["ref"]))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        if scored:
+            top = [ref for _, ref in scored[:3]]
+            return top, task.get("inclusion_reason") or f"Mapped by requirement match: {', '.join(top)}"
+
+    if role in ("PM", "SA", "SEC", "SRE", "APE"):
+        return ["MANDATORY-DELIVERY"], task.get("inclusion_reason") or "Mandatory platform / architecture / security delivery activity"
+    return [], task.get("inclusion_reason") or ""
+
+
+# --------------------------------------------------------------------------- Per-use-case decomposition (Problem 1)
+def decompose_use_cases(
+    requirements: List[Dict[str, Any]],
+    tasks: List[Dict[str, Any]],
+    scope_lists: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Group requirements and active tasks into independent use-case buckets + SHARED
+    so multi-use-case briefs like QIAGEN show separate effort per use case."""
+    uc_names = list((scope_lists or {}).get("use_cases") or [])
+    if len(uc_names) < 2:
+        # Also detect explicit UC-001 / UC-002 / UC-003 markers in requirements
+        found = []
+        for r in requirements:
+            m = re.search(r"\b(UC[-_ ]?\d{1,3})\b", f"{r.get('title', '')} {r.get('description', '')}", re.I)
+            if m and m.group(1).upper().replace(" ", "-") not in found:
+                found.append(m.group(1).upper().replace(" ", "-"))
+        uc_names = found
+    if not uc_names:
+        return []
+
+    buckets: Dict[str, Dict[str, Any]] = {
+        name: {"use_case": name, "requirements": [], "task_ids": [], "effort_days": 0.0}
+        for name in uc_names
+    }
+    buckets["SHARED"] = {"use_case": "Shared Infrastructure & Governance", "requirements": [], "task_ids": [], "effort_days": 0.0}
+
+    def match_uc(text: str) -> str:
+        low = (text or "").lower()
+        best_name, best_hits = "SHARED", 0
+        for name in uc_names:
+            n_low = name.lower()
+            if n_low in low:
+                return name
+            words = {w for w in re.findall(r"[a-z]{4,}", n_low)}
+            hits = sum(1 for w in words if w in low)
+            if hits > best_hits:
+                best_hits, best_name = hits, name
+        return best_name
+
+    req_to_uc: Dict[str, str] = {}
+    for r in requirements:
+        if r.get("kind") == "profile":
+            continue
+        uc = match_uc(f"{r.get('title', '')} {r.get('description', '')}")
+        req_to_uc[r["ref"]] = uc
+        buckets[uc]["requirements"].append(r["ref"])
+
+    for t in tasks:
+        if t.get("excluded") or float(t.get("effort_days") or 0) <= 0:
+            continue
+        if t.get("task_scope") == "PROJECT_SHARED" or t.get("phase") == "P18":
+            uc = "SHARED"
+        else:
+            refs = [ref for ref in (t.get("requirement_refs") or []) if ref in req_to_uc]
+            uc = req_to_uc[refs[0]] if refs else match_uc(str(t.get("task") or ""))
+        buckets[uc]["task_ids"].append(t.get("task_id"))
+        buckets[uc]["effort_days"] = round(buckets[uc]["effort_days"] + float(t["effort_days"]), 2)
+
+    return [b for b in buckets.values() if b["requirements"] or b["task_ids"]]

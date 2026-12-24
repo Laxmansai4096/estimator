@@ -187,3 +187,77 @@ def test_scoping_prompt_separates_entities_and_traps():
     assert "Do NOT count technical artifacts" in txt
     assert "Do NOT count protocols" in txt
     assert "Do NOT treat" in txt
+
+
+def test_qiagen_all_7_fixes():
+    m = model_store.get_model()
+    reqs = [
+        {"id": "r1", "ref": "REQ-001", "kind": "functional", "category": "AI / Model", "priority": "Must", "status": "open", "confidence": 0.6, "rubric": {},
+         "title": "UC-001 Driver-based forecasting",
+         "description": "Always-on driver-based forecasting logic with deterministic calculation and version comparison."},
+        {"id": "r2", "ref": "REQ-002", "kind": "functional", "category": "Data", "priority": "Must", "status": "open", "confidence": 0.6, "rubric": {},
+         "title": "UC-002 Audit evidence and controls",
+         "description": "Evidence ingestion from screenshots, ZIP files and documents, audit evidence mapping, and control-rule validation."},
+        {"id": "r3", "ref": "REQ-003", "kind": "functional", "category": "Functional", "priority": "Must", "status": "open", "confidence": 0.6, "rubric": {},
+         "title": "UC-003 Treasury netting and tax approval",
+         "description": "Treasury netting logic, cash-flow calculations, and tax approval workflows."},
+        {"id": "r4", "ref": "REQ-004", "kind": "functional", "category": "Security & Compliance", "priority": "Must", "status": "open", "confidence": 0.6, "rubric": {},
+         "title": "Security & QSIRT approval",
+         "description": "Requires HLD approval and QSIRT security approval (typically 4 weeks) before implementation."},
+    ]
+    derived = domain_model.select_requirement_specific_tasks(reqs)
+    derived_ids = {t["task_id"] for t in derived}
+    assert {"CF-001", "CF-002", "CF-010", "CF-011", "CF-020", "CF-021"}.issubset(derived_ids)
+
+    gates = domain_model.detect_approval_gates(
+        "Requires HLD approval and QSIRT security approval before implementation.", 6
+    )
+    assert gates["schedule_conflict"] is True
+    assert "QSIRT Security Approval" in gates["dependency_chain"]
+
+    caps_no_rag = {
+        "llm": {"state": "CONFIRMED", "needed": True},
+        "retrieval": {"state": "EXCLUDED", "needed": False},
+        "documents": {"state": "CONFIRMED", "needed": True},
+    }
+    sz = sizing.compute_for_domain({"docs": 50000, "chunks_per_doc": 40, "requests_per_day": 100}, "AI / GenAI", caps_no_rag)
+    assert sz["rag_enabled"] is False
+    assert "Vector count" not in {x["metric"] for x in sz["metrics"]}
+
+    r = engine.run_estimate(
+        m, PVR,
+        tailoring={
+            "add": derived,
+            "requirements": reqs,
+            "capabilities": caps_no_rag,
+            "approval_gates": gates,
+            "unverified_requirements": ["REQ-021"],
+            "assumed_parameters": [{"field": "docs", "label": "Documents", "value": 50000}],
+        },
+    )
+    # PoC production-only tasks auto-excluded
+    by_id = {t["task_id"]: t for t in r["tasks"]}
+    assert by_id["T077"]["excluded"] and by_id["T079"]["excluded"]
+
+    # Every requirement-derived task has requirement_refs populated
+    assert all(by_id[tid]["requirement_refs"] for tid in ("CF-001", "CF-010", "CF-020"))
+
+    # Use-case breakdown separates UC-001, UC-002, UC-003 + SHARED
+    uc_names = {u["use_case"] for u in r["use_case_breakdown"]}
+    assert {"UC-001", "UC-002", "UC-003", "Shared Infrastructure & Governance"}.issubset(uc_names)
+
+    # Validation catches ALL key defects
+    cats = {i["category"] for i in r["validation"]["issues"]}
+    assert "Use-Case Separation" in cats
+    assert "Approval Gate Schedule" in cats
+    assert "Unsupported Sizing" in cats
+    assert "Unverified Requirements" in cats
+    assert "Leave Buffer" in cats
+    assert r["validation"]["can_approve"] is False
+
+    # Excel workbook includes Use-case breakdown sheet
+    e = {"id": "q-1", "version": 1, "status": "draft", "created_by": "qa", "created_at": "2026-12-24T00:00:00", "result": r, "inputs": {}}
+    wb = openpyxl.load_workbook(io.BytesIO(exports.estimate_workbook("QIAGEN", "Corporate Finance", e, reqs, [], [])))
+    assert "Use-case breakdown" in wb.sheetnames
+    assert "Excluded tasks" in wb.sheetnames
+    assert "Validation" in wb.sheetnames

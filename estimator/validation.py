@@ -19,6 +19,10 @@ def validate_estimate(
     security_audit: Optional[Dict[str, Any]] = None,
     unresolved_critical_questions: int = 0,
     parameter_conflicts: Optional[List[str]] = None,
+    approval_gates: Optional[Dict[str, Any]] = None,
+    unverified_requirements: Optional[List[str]] = None,
+    use_case_breakdown: Optional[List[Dict[str, Any]]] = None,
+    assumed_parameters: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run deterministic validation checks against a calculated estimate."""
     issues: List[Dict[str, Any]] = []
@@ -42,6 +46,7 @@ def validate_estimate(
     excluded_phases = set(result.get("excluded_phases") or [])
     sch = result.get("schedule") or {}
     prof = result.get("profile") or {}
+    tier = prof.get("tier") or ""
 
     # 1. Unsupported AI tasks when capabilities indicate non-AI
     if capabilities is not None:
@@ -53,21 +58,71 @@ def validate_estimate(
                     t.get("task_id") or "",
                     "Disable AI capability or exclude this task.")
 
-    # 2. Requirement-to-task traceability
-    untraced = [t["task_id"] for t in active_tasks
-                if not t.get("requirement_refs") and not t.get("inclusion_reason") and t.get("source") != "Library"]
+    # 2. Requirement-to-task traceability across ALL active tasks (Problem 2)
+    untraced = [t["task_id"] for t in active_tasks if not t.get("requirement_refs")]
     if untraced:
-        add("MEDIUM", "Traceability",
-            f"{len(untraced)} added/tailored task(s) have no requirement reference or documented mandatory reason.",
-            ", ".join(str(x) for x in untraced[:8]),
-            "Attach requirement refs (REQ-xxx) or document a mandatory dependency rationale.")
+        add("HIGH", "Traceability",
+            f"{len(untraced)} active task(s) have empty Requirement refs.",
+            ", ".join(str(x) for x in untraced[:10]),
+            "Map each active task to a requirement ref (REQ-xxx) or mandatory governance/delivery justification.")
 
-    # 3. Contradictory active parameter/assumption conflicts
+    # 3. Multi-use-case estimate still bundled together (Problem 1)
+    uc_count = sum(1 for u in (use_case_breakdown or []) if u.get("use_case") != "Shared Infrastructure & Governance")
+    if uc_count >= 2:
+        add("CRITICAL", "Use-Case Separation",
+            f"{uc_count} independent use cases were detected inside one estimate. Review the 'Use-case breakdown' sheet or split into separate projects for independent estimation.",
+            ", ".join(u["use_case"] for u in use_case_breakdown if u.get("use_case") != "Shared Infrastructure & Governance"),
+            "Estimate each independent use case separately and consolidate with shared-effort deduplication.")
+
+    # 4. Production-oriented tasks included in a PoC (Problem 7)
+    if tier == "PoC":
+        prod_in_poc = [t["task_id"] for t in active_tasks if t.get("task_id") in domain_model.PRODUCTION_ONLY_TASKS]
+        if prod_in_poc:
+            add("HIGH", "Tier Scope Mismatch",
+                f"PoC estimate includes {len(prod_in_poc)} production-only task(s): {', '.join(prod_in_poc)}.",
+                ", ".join(prod_in_poc),
+                "Exclude production rollout / drift-monitoring tasks for non-production PoC scope.")
+
+    # 5. Mandatory approval-gate schedule conflict (Problem 6)
+    if approval_gates and approval_gates.get("schedule_conflict"):
+        add("CRITICAL", "Approval Gate Schedule",
+            approval_gates["conflict_note"],
+            "Schedule",
+            "Account for approval lead time before dependent implementation tasks or extend duration.")
+
+    # 6. Unsupported default document / vector sizing (Problem 5)
+    assumed_fields = {p.get("field") for p in (assumed_parameters or [])}
+    if "docs" in assumed_fields and float(prof.get("docs") or 0) >= 50000:
+        add("HIGH", "Unsupported Sizing",
+            "50,000 documents appears to be an unconfirmed default value, not client-evidenced corpus volume.",
+            "profile.docs",
+            "Confirm actual document count or mark Not Applicable if RAG/document processing is out of scope.")
+    if tier == "PoC" and float(prof.get("named_users") or 0) > 500:
+        add("MEDIUM", "PoC User Sizing",
+            f"{int(float(prof['named_users']))} named users looks like enterprise population rather than actual PoC users.",
+            "profile.named_users",
+            "Distinguish enterprise population from the smaller PoC pilot user group.")
+
+    # 7. Unverified requirements (Additional issue)
+    if unverified_requirements:
+        add("HIGH", "Unverified Requirements",
+            f"{len(unverified_requirements)} requirement(s) were not verified in the source material: {', '.join(unverified_requirements[:6])}.",
+            ", ".join(unverified_requirements[:6]),
+            "Verify quote traceability or remove unsupported requirements.")
+
+    # 8. 0% leave buffer check (Additional issue)
+    if float(sch.get("leave_and_buffer") or 0) <= 0:
+        add("MEDIUM", "Leave Buffer",
+            "Leave and buffer is 0%: everyone is planned at 100% availability on every working day.",
+            "profile.leave_buffer",
+            "Confirm whether 0% buffer is intentional or set a realistic buffer (e.g. 10%).")
+
+    # 9. Contradictory active parameter/assumption conflicts
     for msg in (parameter_conflicts or []):
         add("HIGH", "Assumption Conflict", msg, "Parameters / Assumptions",
             "Resolve conflicting values in the authoritative parameter store and recalculate.")
 
-    # 4. Excluded roles check
+    # 10. Excluded roles check
     leaked_roles = [t["task_id"] for t in active_tasks if t.get("primary_role") in excluded_roles]
     if leaked_roles:
         add("CRITICAL", "Role Conflict",
@@ -75,7 +130,7 @@ def validate_estimate(
             ", ".join(str(x) for x in leaked_roles[:8]),
             "Reassign these tasks to an active role or re-enable the excluded role.")
 
-    # 5. Excluded phases check
+    # 11. Excluded phases check
     leaked_phases = [t["task_id"] for t in active_tasks if t.get("phase") in excluded_phases]
     if leaked_phases:
         add("CRITICAL", "Phase Conflict",
@@ -83,7 +138,7 @@ def validate_estimate(
             ", ".join(str(x) for x in leaked_phases[:8]),
             "Exclude these tasks or re-enable their phase.")
 
-    # 6. Security posture vs extracted security controls
+    # 12. Security posture vs extracted security controls
     if security_audit:
         rec = security_audit.get("recommended_security_posture")
         cur = prof.get("security")
@@ -94,14 +149,14 @@ def validate_estimate(
                 "profile.security",
                 f"Review and consider setting security posture to '{rec}'.")
 
-    # 7. Unresolved critical clarification questions
+    # 13. Unresolved critical clarification questions
     if unresolved_critical_questions > 0:
         add("CRITICAL", "Critical Questions",
             f"{unresolved_critical_questions} critical sizing/scope question(s) remain unanswered.",
             "Open Questions",
             "Answer critical questions or document explicit provisional assumptions before approval.")
 
-    # 8. Schedule feasibility & partial weeks
+    # 14. Schedule feasibility & partial weeks
     if sch.get("stretched"):
         add("HIGH", "Schedule Feasibility",
             "Schedule was stretched beyond the requested duration: " + "; ".join(sch.get("binding_constraints") or []),
@@ -113,7 +168,7 @@ def validate_estimate(
             "Schedule",
             "Informational: working days match requested duration; final bucket is a partial calendar week.")
 
-    # 9. Domain classification vs AI tasks
+    # 15. Domain classification vs AI tasks
     if classification and classification.get("primary_domain") == "Enterprise Integration" and not classification.get("ai_application_required"):
         ai_ws = result.get("ai_workstream") or {}
         if float(ai_ws.get("effort_days") or 0) > 0:
@@ -122,7 +177,7 @@ def validate_estimate(
                 "AI Workstream",
                 "Verify AI task applicability gates and active capabilities.")
 
-    # 10. Maturity classification (Section 23)
+    # 16. Maturity classification
     critical_n = sum(1 for i in issues if i["severity"] == "CRITICAL")
     high_n = sum(1 for i in issues if i["severity"] == "HIGH")
     if critical_n > 0:
