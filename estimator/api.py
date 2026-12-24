@@ -1214,7 +1214,7 @@ def split_use_cases(s: store.Scope = Depends(editable_scope), user=Depends(curre
         raise HTTPException(400, "Calculate an estimate first so use cases are detected.")
     latest = store.get_estimate(s, ests[0]["id"])["result"]
     uc_bd = [u for u in (latest.get("use_case_breakdown") or [])
-             if u.get("use_case") and u.get("use_case") != "Shared Infrastructure & Governance"]
+             if u.get("use_case") and u.get("use_case") not in ("Shared Infrastructure & Governance", "UNRESOLVED_SCOPE")]
     if len(uc_bd) < 2:
         raise HTTPException(400, "At least two independent use cases must be detected to split.")
     parent = store.get_project(s)
@@ -1314,6 +1314,7 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
     existing_add_ids = {x.get("task_id") for x in base_adds}
     owner_cap = (((proj_obj.get("profile") or {}).get("_owner_capability") or {}).get("value") or None)
     derived_adds = [x for x in domain_model.select_requirement_specific_tasks(all_reqs, owner_capability=owner_cap) if x.get("task_id") not in existing_add_ids]
+    scope = _scope(s)
     scope_caps = (scope or {}).get("capabilities") if scope else None
     tailoring = {"add": base_adds + derived_adds,
                  "remove": [x for x in t.get("remove", []) if x.get("accepted")],
@@ -1321,16 +1322,16 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
                  "excluded_phases": excluded_phases,
                  "custom_role_codes": custom_role_codes,
                  "capabilities": scope_caps,
+                 "owner_capability": owner_cap,
                  "classification": classification,
                  "security_audit": sec_audit,
                  "approval_gates": approval_gates,
                  "requirements": all_reqs,
-                 "scope_lists": (_scope(s) or {}).get("lists") if _scope(s) else None,
+                 "scope_lists": (scope or {}).get("lists") if scope else None,
                  "unverified_requirements": unverified_reqs,
                  "assumed_parameters": assumed_params,
                  "unresolved_critical_questions": crit_q}
     # fit the task list to the kind of solution: leave out library work it has no use for, add work the library lacks
-    scope = _scope(s)
     fit = scoping.plan(model, scope)
     already = {x["task_id"] for x in tailoring["remove"]}
     tailoring["remove"] += [x for x in fit["remove"] if x["task_id"] not in already]

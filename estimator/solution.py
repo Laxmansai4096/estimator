@@ -193,7 +193,15 @@ def extras(s: store.Scope) -> Dict[str, Any]:
     prof = p["profile"] or {}
     inputs = sizing.resolve_inputs(saved.get("sizing_inputs"), wb.get("sizing"), prof)
     ha = (prof.get("ha_dr") or {}).get("value") or "None (single instance)"
-    metrics = sizing.compute({i["field"]: i["value"] for i in inputs}, float(model["ha_dr"].get(ha, 1)))
+    ha_mult = float(model["ha_dr"].get(ha, 1))
+    scope_obj = prof.get("_scope") if isinstance(prof.get("_scope"), dict) else None
+    scope_caps = (scope_obj or {}).get("capabilities") if scope_obj else None
+    domain_val = (prof.get("domain") or {}).get("value") or "AI / GenAI"
+    if scope_caps is not None:
+        sz_out = sizing.compute_for_domain({i["field"]: i["value"] for i in inputs}, domain_val, capabilities=scope_caps, ha_multiplier=ha_mult)
+        metrics = sz_out["metrics"]
+    else:
+        metrics = sizing.compute({i["field"]: i["value"] for i in inputs}, ha_mult)
     bom = []
     for b in (sol or {}).get("bom", []):
         q = sizing.quantity(metrics, b.get("sizing_metric", ""))

@@ -160,6 +160,14 @@ def estimate_workbook(client: str, project: str, est: Dict[str, Any], reqs, assu
         row[0].font = Font(bold=True)
     for w in (x for x in r["warnings"] if not (effort_only and "rate card" in x)):   # versions made while cost was shown keep that note
         ws.append(["Warning", w])
+    ag = r.get("approval_gates") or {}
+    if ag.get("gates"):
+        ws.append(["Approval gates", ", ".join(g.get("gate", "") for g in ag["gates"])])
+        if ag.get("dependency_chain"):
+            ws.append(["Approval dependency chain", " -> ".join(ag["dependency_chain"])])
+        if ag.get("schedule_conflict"):
+            ws.append(["Approval gate conflict", ag.get("conflict_note", "")])
+            ws.append(["Feasible alternative duration (weeks)", ag.get("alternative_duration_weeks", "")])
     ws.append([])
     ws.append(["Delivery parameters"])
     for k, v in r["profile"].items():

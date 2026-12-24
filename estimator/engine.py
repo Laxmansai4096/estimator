@@ -717,5 +717,6 @@ def run_estimate(model, profile, tailoring=None, uncertainty=None) -> Dict[str, 
         unverified_requirements=tl.get("unverified_requirements"),
         use_case_breakdown=uc_breakdown,
         assumed_parameters=tl.get("assumed_parameters"),
+        owner_capability=tl.get("owner_capability"),
     )
     return result

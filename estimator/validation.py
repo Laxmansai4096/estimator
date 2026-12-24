@@ -23,6 +23,7 @@ def validate_estimate(
     unverified_requirements: Optional[List[str]] = None,
     use_case_breakdown: Optional[List[Dict[str, Any]]] = None,
     assumed_parameters: Optional[List[Dict[str, Any]]] = None,
+    owner_capability: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run deterministic validation checks against a calculated estimate."""
     issues: List[Dict[str, Any]] = []
@@ -214,7 +215,7 @@ def validate_estimate(
                ", ".join(bad_shared), "Reclassify these tasks as USE_CASE_SPECIFIC.")
 
     # VAL-USECASE-001: cross-use-case task leakage check inside a split project
-    owner_cap = (prof.get("_owner_capability") or {}).get("value") if isinstance(prof.get("_owner_capability"), dict) else prof.get("_owner_capability")
+    owner_cap = owner_capability or ((prof.get("_owner_capability") or {}).get("value") if isinstance(prof.get("_owner_capability"), dict) else prof.get("_owner_capability"))
     if owner_cap:
         leaked_cf = [t["task_id"] for t in active_tasks
                      if str(t.get("task_id") or "").startswith("CF-") and t.get("capability") and t.get("capability") != owner_cap]

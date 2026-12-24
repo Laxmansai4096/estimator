@@ -122,3 +122,47 @@ def test_12_and_13_validation_catches_leakage_and_blocks_approval():
 def test_15_parity_preserved():
     m = model_store.get_model()
     assert engine.run_estimate(m, PVR)["summary"]["total"] == 127.1
+
+
+def test_16_owner_capability_propagated_via_tailoring():
+    m = model_store.get_model()
+    leaked = domain_model.select_requirement_specific_tasks(QIAGEN_REQS, owner_capability="treasury")
+    # Simulate api.py stripping underscore keys from profile while passing owner_capability in tailoring
+    r = engine.run_estimate(m, PVR, tailoring={"add": leaked, "requirements": QIAGEN_REQS, "owner_capability": "forecasting"})
+    ids = {i["issue_id"] for i in r["validation"]["issues"]}
+    assert "VAL-USECASE-001" in ids
+    assert r["validation"]["can_approve"] is False
+
+
+def test_17_domain_patterns_catch_version_bridge_workpaper_intercompany():
+    reqs = [
+        {"id": "a", "ref": "REQ-101", "kind": "functional", "title": "Forecast version bridge", "description": "Support sales outlook and version bridge backtesting."},
+        {"id": "b", "ref": "REQ-102", "kind": "functional", "title": "Workpaper evidence", "description": "Link audit workpaper items with two-step sign-off."},
+        {"id": "c", "ref": "REQ-103", "kind": "functional", "title": "Liquidity proposals", "description": "Intercompany liquidity and funding proposal checks."},
+    ]
+    ids = {t["task_id"] for t in domain_model.select_requirement_specific_tasks(reqs)}
+    assert {"CF-001", "CF-002", "CF-011", "CF-012", "CF-020", "CF-021"} <= ids
+
+
+def test_18_excel_export_includes_approval_gates_and_traceability():
+    import io
+    from openpyxl import load_workbook
+    from estimator import exports
+    m = model_store.get_model()
+    gates = domain_model.detect_approval_gates("Requires HLD approval and QSIRT security approval (typically 4 weeks).", 6)
+    adds = domain_model.select_requirement_specific_tasks(QIAGEN_REQS, owner_capability="forecasting")
+    r = engine.run_estimate(m, PVR, tailoring={"add": adds, "requirements": QIAGEN_REQS, "approval_gates": gates,
+                                               "scope_lists": {"use_cases": ["UC-001", "UC-002", "UC-003"]}})
+    data = exports.estimate_workbook("QIAGEN", "Corporate Finance", {"version": 1, "status": "draft", "result": r},
+                                     QIAGEN_REQS, [], [], detail=True)
+    wb = load_workbook(io.BytesIO(data))
+    assert "Use-case breakdown" in wb.sheetnames
+    assert "Validation" in wb.sheetnames
+    summary_keys = [row[0] for row in wb["Summary"].iter_rows(values_only=True)]
+    assert "Approval gate conflict" in summary_keys
+    assert "Feasible alternative duration (weeks)" in summary_keys
+    tasks_ws = wb["Tasks"]
+    header = [c.value for c in tasks_ws[1]]
+    ref_col = header.index("Requirement refs")
+    cf_refs = [row[ref_col] for row in tasks_ws.iter_rows(min_row=2, values_only=True) if str(row[0] or "").startswith("CF-")]
+    assert cf_refs and all(cf_refs)
