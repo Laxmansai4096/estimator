@@ -190,18 +190,30 @@ def extras(s: store.Scope) -> Dict[str, Any]:
         sol = {"source": "workbook", "generated_at": "", "sections": wb["sections"], "components": wb.get("components", []),
                "bom": wb.get("bom", [])}
     model = model_store.get_model()
+    from . import domain_model, effective_config
     prof = p["profile"] or {}
     inputs = sizing.resolve_inputs(saved.get("sizing_inputs"), wb.get("sizing"), prof)
     ha = (prof.get("ha_dr") or {}).get("value") or "None (single instance)"
     ha_mult = float(model["ha_dr"].get(ha, 1))
     scope_obj = prof.get("_scope") if isinstance(prof.get("_scope"), dict) else None
-    scope_caps = (scope_obj or {}).get("capabilities") if scope_obj else None
-    domain_val = (prof.get("domain") or {}).get("value") or "AI / GenAI"
-    if scope_caps is not None:
-        sz_out = sizing.compute_for_domain({i["field"]: i["value"] for i in inputs}, domain_val, capabilities=scope_caps, ha_multiplier=ha_mult)
-        metrics = sz_out["metrics"]
-    else:
-        metrics = sizing.compute({i["field"]: i["value"] for i in inputs}, ha_mult)
+    corpus_text = (p.get("intake_text") or "") + "\n" + "\n".join(d["text"] for d in store.list_documents(s))
+    cls = domain_model.classify_solution(corpus_text) if corpus_text.strip() else {}
+    eff_cfg = effective_config.build_effective_config(
+        project_id=s.project_id,
+        profile={k: (v.get("value") if isinstance(v, dict) else v) for k, v in prof.items() if not k.startswith("_")},
+        raw_profile=prof,
+        scope=scope_obj,
+        classification=cls,
+        mode=effective_config.MODE_PROJECT_ESTIMATION,
+        corpus_text=corpus_text,
+    )
+    sz_out = sizing.compute_for_domain(
+        {i["field"]: i["value"] for i in inputs},
+        eff_cfg["domain"],
+        capabilities=eff_cfg["capabilities"],
+        ha_multiplier=ha_mult,
+    )
+    metrics = sz_out["metrics"]
     bom = []
     for b in (sol or {}).get("bom", []):
         q = sizing.quantity(metrics, b.get("sizing_metric", ""))

@@ -262,7 +262,8 @@ def create_project(client_id: str, body: ProjectIn, user=Depends(require("ARCHIT
 
 
 def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Optional[set] = None) -> Dict[str, Any]:
-    """Consolidate the latest estimates across selected (or all) use cases of a single client."""
+    """Consolidate estimates across a confirmed consolidation group with true task-level
+    shared-effort deduplication (Phases 10 & 11)."""
     projects_list = store.list_projects(user, client_id)
     if not projects_list:
         cname = next((c["name"] for c in store.list_clients(user) if c["id"] == client_id), client_id)
@@ -270,34 +271,73 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
             "client_id": client_id, "client_name": cname, "effort_only": _effort_only(),
             "total_usecases": 0, "selected_usecases": 0, "estimated_usecases": 0, "pending_usecases": 0, "total_tasks": 0,
             "summary": {"delivery": 0.0, "pm_tasks": 0.0, "pm_overhead": 0.0, "contingency": 0.0, "total": 0.0},
+            "gross_summary": {"delivery": 0.0, "pm_tasks": 0.0, "pm_overhead": 0.0, "contingency": 0.0, "total": 0.0},
             "effort_hours": 0.0, "range": {"low": 0.0, "likely": 0.0, "high": 0.0},
             "cost": {"currency": "USD", "mixed_currencies": False, "delivery_cost": 0.0,
                      "pm_overhead_cost": 0.0, "contingency_cost": 0.0, "total_cost": 0.0},
             "schedule": {"start_date": None, "end_date": None, "average_fte": 0.0},
-            "usecases": [], "roles": [], "phases": [],
+            "usecases": [], "roles": [], "phases": [], "shared_tasks": [], "deduplication_audit": [],
+            "excluded_projects": [], "validation_issues": [],
         }
 
+    # Determine dominant consolidation_group_id if split child projects exist (Phase 10)
+    def _prof_val(prof_dict, key):
+        v = (prof_dict or {}).get(key)
+        return v.get("value") if isinstance(v, dict) else v
+
+    full_projects = []
+    group_counts: Dict[str, int] = {}
+    for pinfo in projects_list:
+        s = store.scope_for(user, client_id, pinfo["id"])
+        pobj = store.get_project(s)
+        gid = _prof_val(pobj.get("profile"), "_consolidation_group_id") or ""
+        if gid:
+            group_counts[gid] = group_counts.get(gid, 0) + 1
+        full_projects.append((pinfo, s, pobj, gid))
+    active_group_id = max(group_counts.items(), key=lambda x: x[1])[0] if group_counts else ""
+
+    model = model_store.get_model()
+    cfg = model["config"]
     cname = ""
     usecases = []
+    excluded_projects = []
+    validation_issues = []
     sum_del = sum_pm = sum_pmo = sum_cont = sum_tot = sum_hrs = 0.0
     sum_low = sum_likely = sum_high = 0.0
     sum_dcost = sum_pcost = sum_ccost = sum_tcost = 0.0
     currencies = set()
     total_tasks = 0
-    role_map: Dict[str, Dict[str, Any]] = {}
-    phase_map: Dict[str, Dict[str, Any]] = {}
     starts, ends = [], []
     sum_avg_fte = 0.0
     est_count = 0
     sel_count = 0
+
+    # Task-level deduplication state (Phase 11)
+    uc_specific_tasks: List[Dict[str, Any]] = []
+    shared_occurrences: Dict[str, List[Dict[str, Any]]] = {}
     shared_first: Dict[str, float] = {}
     shared_gross = 0.0
 
-    for pinfo in projects_list:
-        s = store.scope_for(user, client_id, pinfo["id"])
+    for pinfo, s, pobj, pgid in full_projects:
         if not cname:
             cname = store.client_name(s)
-        is_selected = True if selected_ids is None else (pinfo["id"] in selected_ids)
+        if selected_ids is None:
+            if active_group_id:
+                is_selected = (pgid == active_group_id)
+                if not is_selected:
+                    excluded_projects.append({"project_id": pinfo["id"], "name": pinfo["name"],
+                                              "reason": "Outside active consolidation_group_id"})
+            else:
+                is_selected = True
+        else:
+            is_selected = (pinfo["id"] in selected_ids)
+            if is_selected and active_group_id and pgid != active_group_id:
+                validation_issues.append({
+                    "issue_id": "VAL-CONSOLIDATION-001", "severity": "HIGH", "category": "Consolidation Isolation",
+                    "description": f"Project '{pinfo['name']}' does not belong to consolidation group '{active_group_id}'.",
+                    "affected": pinfo["name"],
+                    "recommendation": "Exclude unrelated projects from the consolidated group.",
+                })
         if is_selected:
             sel_count += 1
         ests = store.list_estimates(s)
@@ -305,6 +345,7 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
             usecases.append({
                 "project_id": pinfo["id"], "name": pinfo["name"], "status": "not_estimated",
                 "selected": is_selected, "estimated": False, "version": None, "tier": None, "domain": None,
+                "consolidation_group_id": pgid,
                 "task_count": 0, "summary": None, "effort_hours": 0.0,
                 "start_date": None, "end_date": None, "resolved_weeks": 0.0, "average_fte": 0.0,
                 "cost": None, "excluded_roles": _excluded_roles(s), "excluded_phases": _excluded_phases(s),
@@ -340,37 +381,26 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
                 ends.append(sch["end_date"])
             sum_avg_fte += float(sch.get("average_fte") or 0)
 
-            cost_by_role = {x["role"]: x["cost"] for x in co.get("roles", [])}
-            for ro in r.get("roles", []):
-                code = ro["role"]
-                entry = role_map.setdefault(code, {"role": code, "title": ro["title"], "days": 0.0, "cost": 0.0, "usecases": []})
-                entry["days"] += float(ro["days"])
-                entry["cost"] += float(cost_by_role.get(code, 0.0))
-                if ro["days"] > 0:
-                    entry["usecases"].append(pinfo["name"])
-
-            for ph in sch.get("phases", []):
-                pc = ph["phase"]
-                pe = phase_map.setdefault(pc, {"phase": pc, "name": ph["name"], "effort_days": 0.0, "start_date": ph.get("start_date"), "end_date": ph.get("end_date")})
-                pe["effort_days"] += float(ph.get("effort_days") or 0)
-                if ph.get("start_date") and (not pe["start_date"] or ph["start_date"] < pe["start_date"]):
-                    pe["start_date"] = ph["start_date"]
-                if ph.get("end_date") and (not pe["end_date"] or ph["end_date"] > pe["end_date"]):
-                    pe["end_date"] = ph["end_date"]
-
-            # Track PROJECT_SHARED tasks so duplicate shared effort is surfaced & deduplicated (Section 16)
             for t in r.get("tasks", []):
-                if not t.get("excluded") and float(t.get("effort_days") or 0) > 0 and t.get("task_scope") == "PROJECT_SHARED":
-                    tid = str(t.get("task_id") or "")
-                    eff = float(t["effort_days"])
+                if t.get("excluded") or float(t.get("effort_days") or 0) <= 0:
+                    continue
+                tid = str(t.get("task_id") or "")
+                eff = float(t["effort_days"])
+                item = dict(t, _project_name=pinfo["name"])
+                if t.get("task_scope") == "PROJECT_SHARED":
+                    skey = t.get("shared_task_key") or f"SHARED:{tid}"
+                    shared_occurrences.setdefault(skey, []).append(item)
                     shared_gross += eff
                     if tid not in shared_first or eff > shared_first[tid]:
                         shared_first[tid] = eff
+                else:
+                    uc_specific_tasks.append(item)
 
         usecases.append({
             "project_id": pinfo["id"], "name": pinfo["name"], "status": est["status"],
             "selected": is_selected, "estimated": True, "version": est["version"], "estimate_id": est["id"],
             "tier": r["profile"].get("tier"), "domain": r["profile"].get("domain"),
+            "consolidation_group_id": pgid,
             "task_count": int(r.get("task_count") or 0), "summary": sm,
             "effort_hours": float(r.get("effort_hours") or 0),
             "start_date": sch.get("start_date"), "end_date": sch.get("end_date"),
@@ -380,6 +410,66 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
             "excluded_phases": r.get("excluded_phases") or [],
             "custom_roles": [x["code"] for x in _custom_roles(s)],
         })
+
+    # True task-level deduplication & overhead/contingency recalculation (Phase 11)
+    retained_shared_tasks: List[Dict[str, Any]] = []
+    deduplication_audit: List[Dict[str, Any]] = []
+    for skey, occs in sorted(shared_occurrences.items()):
+        rep = max(occs, key=lambda x: float(x.get("effort_days") or 0))
+        gross_eff = round(sum(float(x.get("effort_days") or 0) for x in occs), 2)
+        ret_eff = round(float(rep.get("effort_days") or 0), 2)
+        rem_eff = round(max(0.0, gross_eff - ret_eff), 2)
+        retained_shared_tasks.append(rep)
+        deduplication_audit.append({
+            "task_id": rep.get("task_id"),
+            "task": rep.get("task"),
+            "shared_task_key": skey,
+            "standalone_occurrences": len(occs),
+            "gross_effort": gross_eff,
+            "retained_effort": ret_eff,
+            "removed_effort": rem_eff,
+            "reason": f"Reusable project-level deliverable counted once across {len(occs)} project(s)",
+        })
+
+    retained_all = uc_specific_tasks + retained_shared_tasks
+    if retained_all:
+        dedup_del = engine.xround(sum(float(t["effort_days"]) for t in retained_all if t.get("phase") != "P18"), 1)
+        dedup_pm = engine.xround(sum(float(t["effort_days"]) for t in retained_all if t.get("phase") == "P18"), 1)
+        dedup_pmo = engine.xround(dedup_del * cfg["pm_overhead"], 1)
+        dedup_cont = engine.xround((dedup_del + dedup_pm + dedup_pmo) * cfg["contingency"], 1)
+        dedup_tot = engine.xround(dedup_del + dedup_pm + dedup_pmo + dedup_cont, 1)
+        hpd = float(cfg.get("hours_per_day", 9))
+        dedup_hrs = engine.xround(dedup_tot * hpd, 0)
+    else:
+        dedup_del = engine.xround(sum_del, 1)
+        dedup_pm = engine.xround(sum_pm, 1)
+        dedup_pmo = engine.xround(sum_pmo, 1)
+        dedup_cont = engine.xround(sum_cont, 1)
+        dedup_tot = engine.xround(sum_tot, 1)
+        dedup_hrs = engine.xround(sum_hrs, 0)
+
+    # Consolidated role & phase loading from deduplicated tasks
+    role_map: Dict[str, Dict[str, Any]] = {}
+    phase_map: Dict[str, Dict[str, Any]] = {}
+    rates = model["rate_card"]["day_rates"]
+    for t in retained_all:
+        rc_code = t.get("primary_role") or "SWE"
+        eff = float(t.get("effort_days") or 0)
+        re_entry = role_map.setdefault(rc_code, {
+            "role": rc_code, "title": model["roles"].get(rc_code, {}).get("title", rc_code),
+            "days": 0.0, "cost": 0.0, "usecases": [],
+        })
+        re_entry["days"] += eff
+        re_entry["cost"] += eff * float(rates.get(rc_code, 0.0))
+        pname = t.get("_project_name")
+        if pname and pname not in re_entry["usecases"]:
+            re_entry["usecases"].append(pname)
+        pc = t.get("phase") or "P01"
+        pe = phase_map.setdefault(pc, {
+            "phase": pc, "name": t.get("phase_name") or model["phases"].get(pc, {}).get("name", pc),
+            "effort_days": 0.0, "start_date": min(starts) if starts else None, "end_date": max(ends) if ends else None,
+        })
+        pe["effort_days"] += eff
 
     roles_out = sorted(
         [{"role": v["role"], "title": v["title"], "days": engine.xround(v["days"], 1),
@@ -396,16 +486,22 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
     primary_currency = sorted(currencies)[0] if currencies else "USD"
     return {
         "client_id": client_id, "client_name": cname, "effort_only": _effort_only(),
+        "consolidation_group_id": active_group_id,
         "total_usecases": len(projects_list), "selected_usecases": sel_count,
         "estimated_usecases": est_count, "pending_usecases": sel_count - est_count,
-        "total_tasks": total_tasks,
+        "total_tasks": len(retained_all),
         "summary": {
+            "delivery": dedup_del, "pm_tasks": dedup_pm,
+            "pm_overhead": dedup_pmo, "contingency": dedup_cont,
+            "total": dedup_tot,
+        },
+        "gross_summary": {
             "delivery": engine.xround(sum_del, 1), "pm_tasks": engine.xround(sum_pm, 1),
             "pm_overhead": engine.xround(sum_pmo, 1), "contingency": engine.xround(sum_cont, 1),
             "total": engine.xround(sum_tot, 1),
         },
-        "effort_hours": engine.xround(sum_hrs, 0),
-        "range": {"low": engine.xround(sum_low, 1), "likely": engine.xround(sum_likely, 1), "high": engine.xround(sum_high, 1)},
+        "effort_hours": dedup_hrs,
+        "range": {"low": engine.xround(sum_low, 1), "likely": dedup_tot, "high": engine.xround(sum_high, 1)},
         "cost": {
             "currency": primary_currency, "mixed_currencies": len(currencies) > 1,
             "delivery_cost": engine.xround(sum_dcost, 2), "pm_overhead_cost": engine.xround(sum_pcost, 2),
@@ -417,12 +513,21 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
             "average_fte": round(sum_avg_fte, 2),
         },
         "usecases": usecases, "roles": roles_out, "phases": phases_out,
+        "shared_tasks": [
+            {"task_id": t.get("task_id"), "task": t.get("task"), "phase": t.get("phase"),
+             "primary_role": t.get("primary_role"), "effort_days": t.get("effort_days"),
+             "shared_task_key": t.get("shared_task_key")}
+            for t in retained_shared_tasks
+        ],
+        "deduplication_audit": deduplication_audit,
+        "excluded_projects": excluded_projects,
+        "validation_issues": validation_issues,
         "shared_dedup": {
             "shared_task_count": len(shared_first),
             "shared_effort_once": engine.xround(sum(shared_first.values()), 1),
             "shared_effort_gross": engine.xround(shared_gross, 1),
             "duplicated_shared_removed": engine.xround(max(0.0, shared_gross - sum(shared_first.values())), 1),
-            "deduplicated_total": engine.xround(max(0.0, sum_tot - max(0.0, shared_gross - sum(shared_first.values()))), 1),
+            "deduplicated_total": dedup_tot,
         },
     }
 
@@ -480,6 +585,24 @@ def client_consolidated_xlsx(client_id: str, projects: Optional[str] = None, use
     w4.append(["Phase", "Name", "Effort (PD)", "Earliest Start", "Latest End"])
     for ph in data["phases"]:
         w4.append([ph["phase"], ph["name"], ph["effort_days"], ph["start_date"] or "", ph["end_date"] or ""])
+
+    w5 = wb.create_sheet("Shared Tasks")
+    w5.append(["Task ID", "Task", "Phase", "Primary role", "Retained Effort (PD)", "Shared-task key"])
+    for st in data.get("shared_tasks") or []:
+        w5.append([st.get("task_id"), st.get("task"), st.get("phase"), st.get("primary_role"), st.get("effort_days"), st.get("shared_task_key")])
+
+    w6 = wb.create_sheet("Deduplication Audit")
+    w6.append(["Task ID", "Task", "Shared-task key", "Standalone occurrences", "Gross effort (PD)", "Retained effort (PD)", "Removed effort (PD)", "Reason"])
+    for da in data.get("deduplication_audit") or []:
+        w6.append([da.get("task_id"), da.get("task"), da.get("shared_task_key"), da.get("standalone_occurrences"),
+                   da.get("gross_effort"), da.get("retained_effort"), da.get("removed_effort"), da.get("reason")])
+
+    w7 = wb.create_sheet("Validation")
+    w7.append(["Issue ID", "Severity", "Category", "Description", "Affected", "Recommendation"])
+    for iss in data.get("validation_issues") or []:
+        w7.append([iss.get("issue_id"), iss.get("severity"), iss.get("category"), iss.get("description"), iss.get("affected"), iss.get("recommendation")])
+    for ex in data.get("excluded_projects") or []:
+        w7.append(["EXCLUDED-PROJ", "INFO", "Consolidation Isolation", ex.get("reason"), ex.get("name"), "Not part of active consolidation_group_id"])
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -1205,9 +1328,10 @@ def tailoring_accept(body: TailorAccept, s: store.Scope = Depends(editable_scope
 
 
 @app.post(P + "/split-use-cases")
-def split_use_cases(s: store.Scope = Depends(editable_scope), user=Depends(current_user)):
+def split_use_cases(regenerate: int = 0, s: store.Scope = Depends(editable_scope), user=Depends(current_user)):
     """Create one independent project per detected use case, copy only its requirements
-    (plus shared requirements), set usecases=1, and calculate each use case's own estimate."""
+    (plus shared requirements), set usecases=1, and calculate each use case's own estimate.
+    Idempotent on repeated calls unless regenerate=1."""
     from . import domain_model
     ests = store.list_estimates(s)
     if not ests:
@@ -1217,17 +1341,49 @@ def split_use_cases(s: store.Scope = Depends(editable_scope), user=Depends(curre
              if u.get("use_case") and u.get("use_case") not in ("Shared Infrastructure & Governance", "UNRESOLVED_SCOPE")]
     if len(uc_bd) < 2:
         raise HTTPException(400, "At least two independent use cases must be detected to split.")
+
+    # Idempotency check (Phase 9): return existing split child projects unless regenerate=1
+    existing_projects = store.list_projects(user, s.client_id)
+    def _pv(prof_dict, k):
+        v = (prof_dict or {}).get(k)
+        return v.get("value") if isinstance(v, dict) else v
+    existing_children = []
+    for p in existing_projects:
+        cs_chk = store.scope_for(user, s.client_id, p["id"])
+        pobj_chk = store.get_project(cs_chk)
+        if _pv(pobj_chk.get("profile"), "_parent_project_id") == s.project_id:
+            existing_children.append((p, cs_chk, pobj_chk))
+    if existing_children and not regenerate:
+        reused = []
+        for cp, cs, pobj in existing_children:
+            cests = store.list_estimates(cs)
+            latest_c = store.get_estimate(cs, cests[0]["id"]) if cests else None
+            reused.append({
+                "project_id": cp["id"],
+                "name": cp["name"],
+                "use_case": _pv(pobj.get("profile"), "_use_case_id") or cp["name"],
+                "requirements_count": len(store.list_requirements(cs)),
+                "total": (latest_c["result"]["summary"]["total"] if latest_c else 0.0),
+                "effort_hours": (latest_c["result"]["effort_hours"] if latest_c else 0.0),
+                "version": (latest_c["version"] if latest_c else None),
+                "estimate_id": (latest_c["id"] if latest_c else None),
+                "reused": True,
+            })
+        return {"client_id": s.client_id, "created": reused, "reused": True}
+
     parent = store.get_project(s)
     parent_prof = dict(parent["profile"] or {})
+    parent_scope = parent_prof.get("_scope") if isinstance(parent_prof.get("_scope"), dict) else None
     all_reqs = store.list_requirements(s)
     shared_bucket = next((u for u in (latest.get("use_case_breakdown") or [])
                           if u.get("use_case") == "Shared Infrastructure & Governance"), {})
     shared_refs = set(shared_bucket.get("requirements") or [])
-    existing_names = {p["name"].strip().lower() for p in store.list_projects(user, s.client_id)}
+    existing_names = {p["name"].strip().lower() for p in existing_projects}
     created = []
     for idx, uc in enumerate(uc_bd, 1):
         uc_name = str(uc["use_case"]).strip()[:120]
-        proj_name = f"UC-{idx:03d}: {uc_name}"
+        uc_id = f"UC-{idx:03d}"
+        proj_name = f"{uc_id}: {uc_name}"
         if proj_name.lower() in existing_names:
             n = 2
             while f"{proj_name} ({n})".lower() in existing_names:
@@ -1236,15 +1392,35 @@ def split_use_cases(s: store.Scope = Depends(editable_scope), user=Depends(curre
         existing_names.add(proj_name.lower())
         cs = store.create_project(user, s.client_id, proj_name)
         new_prof = json.loads(json.dumps(parent_prof))
-        # Each independent use case is sized as 1 use case (not the combined count)
         new_prof["usecases"] = {"value": 1, "source": "architect", "evidence": f"Split from {parent['name']} ({uc_name})"}
-        new_prof.pop("_scope", None)
+        new_prof["_parent_project_id"] = {"value": s.project_id, "source": "system"}
+        new_prof["_use_case_id"] = {"value": uc_id, "source": "system"}
+        new_prof["_consolidation_group_id"] = {"value": s.project_id, "source": "system"}
         uc_refs = set(uc.get("requirements") or [])
-        owner_cap = domain_model._infer_capability_owner(uc_name + " " + " ".join(
+        uc_text = uc_name + " " + " ".join(
             f"{r.get('title', '')} {r.get('description', '')}" for r in all_reqs if r.get("ref") in uc_refs
-        ))
+        )
+        owner_cap = domain_model._infer_capability_owner(uc_text)
         if owner_cap:
             new_prof["_owner_capability"] = {"value": owner_cap, "source": "system"}
+        # Derive independent child capabilities from this use case's own text & parent exclusions
+        child_caps = {}
+        if parent_scope and isinstance(parent_scope.get("capabilities"), dict):
+            child_caps = json.loads(json.dumps(parent_scope["capabilities"]))
+        if owner_cap == "evidence_processing":
+            child_caps["documents"] = {"state": "CONFIRMED", "needed": True, "by": "split_scope"}
+        elif owner_cap in ("forecasting", "treasury"):
+            if "retrieval" not in child_caps or not re.search(r"\brag\b|vector|semantic search", uc_text.lower()):
+                child_caps["retrieval"] = {"state": "EXCLUDED", "needed": False, "user_excluded": True, "by": "split_scope"}
+        if child_caps:
+            new_prof["_scope"] = {
+                "enabled": True,
+                "solution_type": (parent_scope or {}).get("solution_type") or "Mixed AI solution",
+                "capabilities": child_caps,
+                "lists": {"use_cases": [uc_name]},
+            }
+        else:
+            new_prof.pop("_scope", None)
         # Strict requirement ownership: ONLY this use case's requirements + explicitly shared security/governance requirements
         keep_reqs = [r for r in all_reqs if r.get("kind") == "profile" or r.get("ref") in uc_refs or r.get("ref") in shared_refs]
         old_to_new_rid: Dict[str, str] = {}
@@ -1308,8 +1484,12 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
     profile = {k: v for k, v in rq.profile_values(s).items() if not k.startswith("_")}
     if not profile.get("ha_dr"):
         profile["ha_dr"] = "None (single instance)"
-    from . import domain_model
+    from . import domain_model, effective_config
     proj_obj = store.get_project(s)
+    raw_prof = proj_obj.get("profile") or {}
+    def _rv(k):
+        v = raw_prof.get(k)
+        return v.get("value") if isinstance(v, dict) else v
     corpus_text = (proj_obj.get("intake_text") or "") + "\n" + "\n".join(d["text"] for d in store.list_documents(s))
     all_reqs = store.list_requirements(s)
     classification = domain_model.classify_solution(corpus_text) if corpus_text.strip() else None
@@ -1324,16 +1504,32 @@ def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
     custom_role_codes = [r["code"] for r in _custom_roles(s)]
     base_adds = [x for x in t.get("add", []) if x.get("accepted")]
     existing_add_ids = {x.get("task_id") for x in base_adds}
-    owner_cap = (((proj_obj.get("profile") or {}).get("_owner_capability") or {}).get("value") or None)
+    owner_cap = _rv("_owner_capability") or None
     derived_adds = [x for x in domain_model.select_requirement_specific_tasks(all_reqs, owner_capability=owner_cap) if x.get("task_id") not in existing_add_ids]
     scope = _scope(s)
-    scope_caps = (scope or {}).get("capabilities") if scope else None
+    eff_cfg = effective_config.build_effective_config(
+        project_id=s.project_id,
+        parent_project_id=_rv("_parent_project_id") or "",
+        use_case_id=_rv("_use_case_id") or "",
+        consolidation_group_id=_rv("_consolidation_group_id") or "",
+        owner_capability=owner_cap or "",
+        profile=profile,
+        raw_profile=raw_prof,
+        scope=scope,
+        classification=classification,
+        excluded_roles=excluded_roles,
+        excluded_phases=excluded_phases,
+        mode=effective_config.MODE_PROJECT_ESTIMATION,
+        corpus_text=corpus_text,
+    )
     tailoring = {"add": base_adds + derived_adds,
                  "remove": [x for x in t.get("remove", []) if x.get("accepted")],
                  "excluded_roles": excluded_roles,
                  "excluded_phases": excluded_phases,
                  "custom_role_codes": custom_role_codes,
-                 "capabilities": scope_caps,
+                 "capabilities": eff_cfg["capabilities"],
+                 "effective_config": eff_cfg,
+                 "mode": effective_config.MODE_PROJECT_ESTIMATION,
                  "owner_capability": owner_cap,
                  "classification": classification,
                  "security_audit": sec_audit,

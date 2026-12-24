@@ -477,52 +477,271 @@ CORPORATE_FINANCE_TASKS: List[Dict[str, Any]] = [
      "primary_role": "DE", "support_roles": ["BA", "SWE"], "base_days": 6.0, "scale_driver": "USECASES",
      "uplift": "NONE", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "forecasting",
      "dependencies": []},
-    {"task_id": "CF-002", "phase": "P10", "task": "Deterministic calculation, scenario and version comparison",
-     "pattern": r"version comparison|version bridge|deterministic calc|scenario comparison|variance analysis|backtest",
+    {"task_id": "CF-002", "phase": "P10", "task": "Deterministic calculation, scenario and version bridge comparison",
+     "pattern": r"version comparison|version bridge|deterministic calc|scenario comparison|variance analysis|driver attribution",
      "primary_role": "SWE", "support_roles": ["BA"], "base_days": 4.0, "scale_driver": "USECASES",
      "uplift": "NONE", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "forecasting",
      "dependencies": ["CF-001"]},
-    {"task_id": "CF-003", "phase": "P10", "task": "Forecast source traceability and audit trail",
-     "pattern": r"forecast traceability|lineage|source attribution|traceability",
+    {"task_id": "CF-003", "phase": "P10", "task": "Source-to-driver forecast traceability and audit trail",
+     "pattern": r"forecast traceability|source[- ]to[- ]driver|lineage|source attribution|traceability",
      "primary_role": "SWE", "support_roles": ["DE"], "base_days": 3.0, "scale_driver": "NONE",
      "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "forecasting",
      "dependencies": ["CF-001"]},
+    {"task_id": "CF-004", "phase": "P10", "task": "Exception thresholds, submission blocking and Corporate Controlling approval",
+     "pattern": r"exception threshold|submission block|corporate controlling|investor relations|forecast kpi|backtest",
+     "primary_role": "SWE", "support_roles": ["BA", "QA"], "base_days": 4.0, "scale_driver": "USECASES",
+     "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "forecasting",
+     "dependencies": ["CF-002"]},
     # UC-002: Audit evidence & controls
     {"task_id": "CF-010", "phase": "P06", "task": "Multi-format audit evidence ingestion (screenshots, ZIP files, documents)",
      "pattern": r"audit evidence|evidence ingestion|zip file|screenshots?|control evidence",
      "primary_role": "DE", "support_roles": ["SWE"], "base_days": 5.0, "scale_driver": "DATASOURCES",
      "uplift": "NONE", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "evidence_processing",
      "dependencies": []},
-    {"task_id": "CF-011", "phase": "P08", "task": "Audit evidence mapping and control-rule validation",
-     "pattern": r"control[- ]rule|evidence mapping|audit control|sox control|compliance control|workpaper",
+    {"task_id": "CF-011", "phase": "P08", "task": "Audit evidence taxonomy, control-rule validation and exception detection",
+     "pattern": r"control[- ]rule|evidence mapping|evidence taxonomy|audit control|sox control|compliance control|workpaper",
      "primary_role": "SWE", "support_roles": ["BA", "SEC"], "base_days": 5.0, "scale_driver": "USECASES",
      "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "evidence_processing",
      "dependencies": ["CF-010"]},
-    {"task_id": "CF-012", "phase": "P11", "task": "Evidence traceability and reviewer sign-off verification",
-     "pattern": r"evidence traceability|audit trail|evidence verification|audit evidence|two[- ]step sign",
+    {"task_id": "CF-012", "phase": "P11", "task": "Evidence traceability, follow-up questions and two-step reviewer/Head of Audit sign-off",
+     "pattern": r"evidence traceability|audit trail|evidence verification|audit evidence|two[- ]step sign|head of internal audit|follow[- ]up question",
      "primary_role": "QA", "support_roles": ["BA"], "base_days": 3.0, "scale_driver": "NONE",
      "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "evidence_processing",
      "dependencies": ["CF-011"]},
     # UC-003: Treasury & tax approval workflows
-    {"task_id": "CF-020", "phase": "P08", "task": "Treasury netting logic and cash-flow calculations",
-     "pattern": r"treasury|netting logic|cash[- ]flow|intercompany|liquidity",
+    {"task_id": "CF-020", "phase": "P08", "task": "Entity balance ingestion, currency-specific netting and intercompany matching",
+     "pattern": r"treasury|netting logic|cash[- ]flow|intercompany|liquidity|entity balance",
      "primary_role": "SWE", "support_roles": ["DE", "BA"], "base_days": 5.0, "scale_driver": "USECASES",
      "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "treasury",
      "dependencies": []},
-    {"task_id": "CF-021", "phase": "P10", "task": "Tax and treasury approval workflow orchestration",
-     "pattern": r"tax approval|approval workflow|treasury approval|sign[- ]off workflow|funding proposal|transfer[- ]pricing",
+    {"task_id": "CF-021", "phase": "P10", "task": "Funding proposals, tax clearance, separation of duties and no-payment-initiation controls",
+     "pattern": r"tax approval|tax clearance|approval workflow|treasury approval|sign[- ]off workflow|funding proposal|funding[- ]limit|transfer[- ]pricing|separation[- ]of[- ]duties|no[- ]payment",
      "primary_role": "SWE", "support_roles": ["BA", "SEC"], "base_days": 4.0, "scale_driver": "PERSONAS",
      "uplift": "COMP", "applies_to": "BOTH", "task_scope": "USE_CASE_SPECIFIC", "capability": "treasury",
      "dependencies": ["CF-020"]},
 ]
 
-# Tasks that are production-only and should be flagged/gated in PoC tier (Problem 7)
+# Tasks that are production-only and should be gated in PoC tier (Phase 4)
+# T077 (dashboards/SLO) and T080 (feedback capture) are allowed at PoC level when relevant.
 PRODUCTION_ONLY_TASKS = {
-    "T077": "Production deployment / cutover",
-    "T079": "Production quality and drift monitoring",
-    "T080": "Production FinOps / cost optimisation",
-    "T088": "Production hypercare and SLA handover",
+    "T079": "Quality and drift monitoring in production",
+    "T088": "Production deployment execution and smoke validation",
+    "T089": "Go-live command centre and hypercare support",
+    "T090": "Service transition, SLA agreement and operational readiness review",
 }
+
+
+def _tm(
+    domains=None, req_caps=None, op="ANY", tiers=None, dep_scope="ALL",
+    scope="USE_CASE_SPECIFIC", mandatory=False, deps=None, evidence=False,
+) -> Dict[str, Any]:
+    return {
+        "applies_to_domains": domains or ["ALL"],
+        "required_capabilities": req_caps or [],
+        "capability_operator": op,
+        "applicable_tiers": tiers or ["PoC", "Pilot", "MVP", "Production Grade"],
+        "deployment_scope": dep_scope,
+        "scope": scope,
+        "mandatory": mandatory,
+        "dependencies": deps or [],
+        "evidence_required": evidence,
+    }
+
+
+# Complete applicability metadata for all 98 standard reference tasks (Phase 3 & 4)
+STANDARD_TASK_METADATA: Dict[str, Dict[str, Any]] = {
+    # P01-P02 Discovery & Requirements
+    "T001": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T002": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T003": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T004": _tm(scope="USE_CASE_SPECIFIC", mandatory=False),
+    "T005": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T006": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
+    "T007": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T008": _tm(req_caps=["user_interface", "conversation"], op="ANY", scope="USE_CASE_SPECIFIC"),
+    "T009": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
+    "T010": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["conversation"], scope="USE_CASE_SPECIFIC"),
+    "T011": _tm(scope="PROJECT_SHARED", mandatory=True),
+    # P03 Data Discovery & Prep
+    "T012": _tm(scope="USE_CASE_SPECIFIC", mandatory=False),
+    "T013": _tm(scope="PROJECT_SHARED", mandatory=False),
+    "T014": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T015": _tm(scope="PROJECT_SHARED", mandatory=False),
+    "T016": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval", "documents"], op="ANY"),
+    "T017": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "retrieval", "predictive_ml", "computer_vision", "speech", "documents"], op="ANY"),
+    # P04 Architecture
+    "T018": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T019": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
+    "T020": _tm(req_caps=["integration"], scope="USE_CASE_SPECIFIC"),
+    "T021": _tm(scope="PROJECT_SHARED", mandatory=False),
+    "T022": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T023": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T024": _tm(scope="PROJECT_SHARED", tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PILOT"),
+    # P05 Platform Setup
+    "T025": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T026": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T027": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "retrieval", "predictive_ml", "computer_vision", "speech", "fine_tuning"], op="ANY", scope="PROJECT_SHARED"),
+    "T028": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"], scope="PROJECT_SHARED"),
+    "T029": _tm(scope="PROJECT_SHARED", mandatory=False),
+    "T030": _tm(scope="PROJECT_SHARED", mandatory=True),
+    # P06 Data Pipeline, Chunking & Embedding
+    "T031": _tm(scope="USE_CASE_SPECIFIC", mandatory=False),
+    "T032": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["documents"]),
+    "T033": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
+    "T034": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["documents", "retrieval"], op="ANY"),
+    "T035": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
+    "T036": _tm(scope="USE_CASE_SPECIFIC", mandatory=False),
+    "T037": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
+    # P07 Retrieval / Index
+    "T038": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
+    "T039": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
+    "T040": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
+    "T041": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
+    # P08 Models, Prompts & Orchestration
+    "T042": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"], op="ANY"),
+    "T043": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm"]),
+    "T044": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm", "agents"], op="ANY"),
+    "T045": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm"]),
+    "T046": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval", "documents", "llm"], op="ANY"),
+    "T047": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm"], tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PILOT"),
+    "T048": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm"], tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PILOT"),
+    # P09 Fine-tuning
+    "T049": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["fine_tuning"]),
+    "T050": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["fine_tuning"], tiers=["Pilot", "MVP", "Production Grade"]),
+    "T051": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["fine_tuning"]),
+    # P10 Application, API & Integration
+    "T052": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
+    "T053": _tm(req_caps=["user_interface"], scope="USE_CASE_SPECIFIC"),
+    "T054": _tm(req_caps=["integration"], scope="USE_CASE_SPECIFIC"),
+    "T055": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
+    "T056": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
+    "T057": _tm(req_caps=["multi_language"], scope="USE_CASE_SPECIFIC"),
+    "T058": _tm(req_caps=["user_interface"], tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PILOT"),
+    # P11 Evaluation
+    "T059": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "predictive_ml", "computer_vision", "speech"], op="ANY"),
+    "T060": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "predictive_ml", "computer_vision", "speech"], op="ANY"),
+    "T061": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm", "retrieval"], op="ANY"),
+    "T062": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm", "documents", "retrieval"], op="ANY"),
+    "T063": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "predictive_ml"], op="ANY", tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PILOT"),
+    # P12 Responsible AI & Security
+    "T064": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "predictive_ml", "computer_vision", "speech", "agents", "fine_tuning"], op="ANY"),
+    "T065": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm"]),
+    "T066": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "predictive_ml", "computer_vision", "speech", "agents"], op="ANY"),
+    "T067": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm", "agents"], op="ANY"),
+    "T068": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T069": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"], op="ANY"),
+    "T070": _tm(scope="PROJECT_SHARED", mandatory=True),
+    # P13 MLOps, IaC & CI/CD
+    "T071": _tm(scope="PROJECT_SHARED", mandatory=False),
+    "T072": _tm(scope="PROJECT_SHARED", mandatory=False),
+    "T073": _tm(scope="PROJECT_SHARED", mandatory=False),
+    "T074": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"], op="ANY", scope="PROJECT_SHARED"),
+    "T075": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"], scope="PROJECT_SHARED"),
+    # P14 Observability & FinOps
+    "T076": _tm(scope="PROJECT_SHARED", dep_scope="ALL", mandatory=True),
+    "T077": _tm(scope="PROJECT_SHARED", dep_scope="ALL", mandatory=False),
+    "T078": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm"], scope="PROJECT_SHARED"),
+    "T079": _tm(domains=["AI / GenAI", "Predictive Machine Learning", "Hybrid Solutions"],
+                req_caps=["llm", "predictive_ml", "computer_vision", "speech", "fine_tuning"], op="ANY",
+                tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PRODUCTION", scope="PROJECT_SHARED"),
+    "T080": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm", "user_interface", "conversation"], op="ANY", dep_scope="ALL"),
+    # P15 Testing
+    "T081": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T082": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
+    "T083": _tm(scope="USE_CASE_SPECIFIC", mandatory=False),
+    "T084": _tm(tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PILOT"),
+    "T085": _tm(tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PILOT"),
+    "T086": _tm(scope="USE_CASE_SPECIFIC", mandatory=True),
+    # P16 Deployment & Hypercare
+    "T087": _tm(tiers=["Pilot", "MVP", "Production Grade"], dep_scope="PILOT", scope="PROJECT_SHARED"),
+    "T088": _tm(tiers=["MVP", "Production Grade"], dep_scope="PRODUCTION", scope="PROJECT_SHARED"),
+    "T089": _tm(tiers=["MVP", "Production Grade"], dep_scope="PRODUCTION", scope="PROJECT_SHARED"),
+    "T090": _tm(tiers=["MVP", "Production Grade"], dep_scope="PRODUCTION", scope="PROJECT_SHARED"),
+    # P17 Documentation & Handover
+    "T091": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T092": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["llm"]),
+    "T093": _tm(scope="USE_CASE_SPECIFIC", mandatory=False),
+    "T094": _tm(scope="PROJECT_SHARED", mandatory=False),
+    # P18 PM & Governance
+    "T095": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T096": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T097": _tm(scope="PROJECT_SHARED", mandatory=True),
+    "T098": _tm(scope="PROJECT_SHARED", mandatory=True),
+}
+
+
+def evaluate_task_applicability(
+    task: Dict[str, Any],
+    effective_config: Optional[Dict[str, Any]] = None,
+    *,
+    tier: str = "PoC",
+    domain: str = "AI / GenAI",
+) -> Tuple[bool, str, str, Dict[str, Any]]:
+    """Evaluate task applicability in strict order (Phase 3 & 4):
+    1. Domain applicability
+    2. Capability applicability
+    3. Tier / deployment_scope applicability
+    4. Use-case ownership (CF-* / EI-*)
+    In REFERENCE_PARITY mode with no capabilities, preserves legacy ungated behavior.
+    """
+    tid = str(task.get("task_id") or "")
+    meta = STANDARD_TASK_METADATA.get(tid) or _tm(
+        req_caps=task.get("required_capabilities"),
+        scope=task.get("task_scope") or "USE_CASE_SPECIFIC",
+        dep_scope=task.get("deployment_scope") or "ALL",
+    )
+    if effective_config is None:
+        return True, "", "", meta
+    mode = effective_config.get("mode") or "PROJECT_ESTIMATION"
+    caps = effective_config.get("capabilities")
+    eff_tier = effective_config.get("tier") or tier
+    eff_domain = effective_config.get("domain") or domain
+    owner_cap = effective_config.get("owner_capability") or ""
+
+    if mode == "REFERENCE_PARITY" and not caps:
+        return True, "", "", meta
+
+    # 1. Domain applicability (Enterprise Integration skips AI-only library tasks unless Hybrid)
+    allowed_domains = meta.get("applies_to_domains") or ["ALL"]
+    if "ALL" not in allowed_domains and eff_domain not in allowed_domains:
+        if not (eff_domain == "Hybrid Solutions" and any(d in ("AI / GenAI", "Enterprise Integration") for d in allowed_domains)):
+            return False, f"Excluded automatically: task domain ({', '.join(allowed_domains)}) does not match '{eff_domain}'", "", meta
+
+    # 2. Capability applicability
+    req_caps = list(meta.get("required_capabilities") or task.get("required_capabilities") or [])
+    if req_caps:
+        active = active_capability_set(caps or {})
+        op = str(meta.get("capability_operator") or "ANY").upper()
+        matched = (all(c in active for c in req_caps) if op == "ALL" else bool(active & set(req_caps)))
+        if not matched:
+            return (
+                False,
+                f"Excluded automatically: required capability ({', '.join(req_caps)}) is not CONFIRMED/DERIVED",
+                ", ".join(req_caps),
+                meta,
+            )
+
+    # 3. Tier / deployment_scope applicability
+    dep_scope = str(meta.get("deployment_scope") or "ALL").upper()
+    if eff_tier == "PoC" and dep_scope == "PRODUCTION":
+        desc = PRODUCTION_ONLY_TASKS.get(tid) or task.get("task") or tid
+        return False, f"Excluded automatically: production-only task ({desc}) not applicable for PoC tier", "", meta
+
+    # 4. Use-case ownership isolation (split projects)
+    if owner_cap and task.get("capability") and task.get("capability") != owner_cap:
+        return False, f"Excluded automatically: belongs to '{task['capability']}', not '{owner_cap}'", task["capability"], meta
+
+    return True, "", ", ".join(req_caps), meta
 
 # Approval-gate detection (Problem 6)
 APPROVAL_GATE_PATTERN = r"\bqsirt\b|\bhld approval\b|high[- ]level design.*approv|architecture review board|\bsecurity approval\b|\bcab\b|change advisory"
@@ -655,17 +874,101 @@ def map_task_requirements(task: Dict[str, Any], requirements: List[Dict[str, Any
     return [], task.get("inclusion_reason") or ""
 
 
+def map_task_requirements_detail(task: Dict[str, Any], requirements: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Return structured requirement traceability metadata for Phase 7."""
+    refs, reason = map_task_requirements(task, requirements)
+    tid = str(task.get("task_id") or "")
+    if str(task.get("source") or "").startswith("Manual"):
+        mtype, conf = "MANUAL", 1.0
+    elif refs == ["MANDATORY-GOVERNANCE"]:
+        mtype, conf = "MANDATORY_DEPENDENCY", 0.95
+    elif refs == ["MANDATORY-DELIVERY"]:
+        mtype, conf = ("SHARED_FOUNDATION" if tid in SHARED_TASK_IDS else "MANDATORY_DEPENDENCY"), 0.85
+    elif refs:
+        mtype, conf = "DIRECT", (0.95 if str(tid).startswith(("CF-", "EI-")) else 0.75)
+    else:
+        mtype, conf = "UNRESOLVED", 0.0
+    return {"requirement_refs": refs, "mapping_type": mtype, "mapping_reason": reason, "mapping_confidence": conf}
+
+
+def classify_requirement_ownership(
+    requirements: List[Dict[str, Any]],
+    uc_names: List[str],
+) -> List[Dict[str, Any]]:
+    """Build canonical requirement ownership registry (Phase 5).
+    Preserves manual ownership overrides when present on rubric._ownership."""
+    out: List[Dict[str, Any]] = []
+    for r in requirements:
+        if r.get("kind") == "profile":
+            continue
+        rub = r.get("rubric") if isinstance(r.get("rubric"), dict) else {}
+        manual = rub.get("_ownership") if isinstance(rub.get("_ownership"), dict) else None
+        if manual and manual.get("scope") in ("PROJECT_SHARED", "USE_CASE_SPECIFIC", "CROSS_USE_CASE", "UNRESOLVED_SCOPE"):
+            out.append({
+                "requirement_id": r.get("ref") or r.get("id"),
+                "primary_use_case_id": manual.get("primary_use_case_id") or "",
+                "applicable_use_case_ids": list(manual.get("applicable_use_case_ids") or []),
+                "scope": manual["scope"],
+                "source_verified": bool(r.get("source_verified", 1)),
+                "ownership_confidence": float(manual.get("ownership_confidence") or 1.0),
+            })
+            continue
+        text = f"{r.get('title', '')} {r.get('description', '')}".lower()
+        explicit_ucs = [u for u in uc_names if u.lower() in text or (re.search(r"\b(uc[-_ ]?\d{1,3})\b", u, re.I) and re.search(r"\b" + re.escape(re.search(r"\b(uc[-_ ]?\d{1,3})\b", u, re.I).group(1)) + r"\b", text, re.I))]
+        if len(explicit_ucs) == 1:
+            scope, primary, app, conf = "USE_CASE_SPECIFIC", explicit_ucs[0], explicit_ucs, 0.95
+        elif len(explicit_ucs) > 1:
+            scope, primary, app, conf = "CROSS_USE_CASE", explicit_ucs[0], explicit_ucs, 0.85
+        else:
+            # Domain-capability ownership check before falling back to shared/unresolved
+            cap_owner = _infer_capability_owner(text)
+            cap_ucs = [u for u in uc_names if _infer_capability_owner(u) == cap_owner] if cap_owner else []
+            if len(cap_ucs) == 1:
+                scope, primary, app, conf = "USE_CASE_SPECIFIC", cap_ucs[0], cap_ucs, 0.8
+            elif re.search(r"\b(security|sso|rbac|managed identit|key vault|audit log|landing zone|ci/cd|governance|qsirt|hld|shared)\b", text):
+                scope, primary, app, conf = "PROJECT_SHARED", "SHARED", list(uc_names), 0.85
+            else:
+                scope, primary, app, conf = "UNRESOLVED_SCOPE", "", [], 0.3
+        out.append({
+            "requirement_id": r.get("ref") or r.get("id"),
+            "primary_use_case_id": primary,
+            "applicable_use_case_ids": app,
+            "scope": scope,
+            "source_verified": bool(r.get("source_verified", 1)),
+            "ownership_confidence": conf,
+        })
+    return out
+
+
+def check_requirement_coverage(
+    requirements: List[Dict[str, Any]],
+    tasks: List[Dict[str, Any]],
+) -> List[str]:
+    """Bidirectional coverage check (Phase 7): return mandatory Must/Should requirement refs
+    that have no active task covering them."""
+    active_refs = set()
+    for t in tasks:
+        if not t.get("excluded") and float(t.get("effort_days") or 0) > 0:
+            for ref in (t.get("requirement_refs") or []):
+                active_refs.add(ref)
+    uncovered = []
+    for r in requirements:
+        if r.get("kind") == "profile":
+            continue
+        if str(r.get("priority") or "Must") in ("Must", "Should") and r.get("ref") and r["ref"] not in active_refs:
+            uncovered.append(r["ref"])
+    return uncovered
+
+
 # --------------------------------------------------------------------------- Per-use-case decomposition (Problem 1)
 def decompose_use_cases(
     requirements: List[Dict[str, Any]],
     tasks: List[Dict[str, Any]],
     scope_lists: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Group requirements and active tasks into independent use-case buckets + SHARED
-    so multi-use-case briefs like QIAGEN show separate effort per use case."""
+    """Group requirements and active tasks into independent use-case buckets + SHARED + UNRESOLVED_SCOPE."""
     uc_names = list((scope_lists or {}).get("use_cases") or [])
     if len(uc_names) < 2:
-        # Also detect explicit UC-001 / UC-002 / UC-003 markers in requirements
         found = []
         for r in requirements:
             m = re.search(r"\b(UC[-_ ]?\d{1,3})\b", f"{r.get('title', '')} {r.get('description', '')}", re.I)
@@ -675,47 +978,48 @@ def decompose_use_cases(
     if not uc_names:
         return []
 
+    ownership_rows = classify_requirement_ownership(requirements, uc_names)
+    owner_by_ref = {row["requirement_id"]: row for row in ownership_rows}
+
     buckets: Dict[str, Dict[str, Any]] = {
         name: {"use_case": name, "requirements": [], "task_ids": [], "effort_days": 0.0}
         for name in uc_names
     }
     buckets["SHARED"] = {"use_case": "Shared Infrastructure & Governance", "requirements": [], "task_ids": [], "effort_days": 0.0}
-
-    def match_uc(text: str) -> str:
-        low = (text or "").lower()
-        best_name, best_hits = "UNRESOLVED", 0
-        for name in uc_names:
-            n_low = name.lower()
-            if n_low in low:
-                return name
-            words = {w for w in re.findall(r"[a-z]{4,}", n_low)}
-            hits = sum(1 for w in words if w in low)
-            if hits > best_hits:
-                best_hits, best_name = hits, name
-        if best_hits == 0:
-            # Explicit shared infrastructure / security / governance check only!
-            if re.search(r"security|sso|rbac|managed identit|key vault|audit log|landing zone|ci/cd|governance|monitoring|qsirt|hld|shared", low):
-                return "SHARED"
-        return best_name
-
     buckets["UNRESOLVED"] = {"use_case": "UNRESOLVED_SCOPE", "requirements": [], "task_ids": [], "effort_days": 0.0}
 
     req_to_uc: Dict[str, str] = {}
     for r in requirements:
         if r.get("kind") == "profile":
             continue
-        uc = match_uc(f"{r.get('title', '')} {r.get('description', '')}")
-        req_to_uc[r["ref"]] = uc
-        buckets[uc]["requirements"].append(r["ref"])
+        ref = r["ref"]
+        own = owner_by_ref.get(ref) or {}
+        sc = own.get("scope")
+        if sc == "PROJECT_SHARED":
+            uc = "SHARED"
+        elif sc in ("USE_CASE_SPECIFIC", "CROSS_USE_CASE") and own.get("primary_use_case_id") in buckets:
+            uc = own["primary_use_case_id"]
+        else:
+            uc = "UNRESOLVED"
+        req_to_uc[ref] = uc
+        buckets[uc]["requirements"].append(ref)
 
     for t in tasks:
         if t.get("excluded") or float(t.get("effort_days") or 0) <= 0:
             continue
-        if t.get("task_scope") == "PROJECT_SHARED" or t.get("phase") == "P18":
+        tid = str(t.get("task_id") or "")
+        if t.get("task_scope") == "PROJECT_SHARED" or t.get("phase") == "P18" or tid in SHARED_TASK_IDS:
             uc = "SHARED"
+        elif t.get("owner_use_case_id") in buckets:
+            uc = t["owner_use_case_id"]
         else:
             refs = [ref for ref in (t.get("requirement_refs") or []) if ref in req_to_uc]
-            uc = req_to_uc[refs[0]] if refs else match_uc(str(t.get("task") or ""))
+            if refs:
+                uc = req_to_uc[refs[0]]
+            else:
+                cap = t.get("capability") or _infer_capability_owner(str(t.get("task") or ""))
+                cap_ucs = [u for u in uc_names if _infer_capability_owner(u) == cap] if cap else []
+                uc = cap_ucs[0] if len(cap_ucs) == 1 else "UNRESOLVED"
         buckets[uc]["task_ids"].append(t.get("task_id"))
         buckets[uc]["effort_days"] = round(buckets[uc]["effort_days"] + float(t["effort_days"]), 2)
 

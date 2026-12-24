@@ -79,9 +79,12 @@ def test_7_poc_excludes_production_deployment_tasks():
     caps = {"llm": {"state": "CONFIRMED", "needed": True}}
     r = engine.run_estimate(m, PVR, tailoring={"capabilities": caps})
     by_id = {t["task_id"]: t for t in r["tasks"]}
-    assert by_id["T077"]["excluded"] is True
+    assert by_id["T077"]["excluded"] is False
+    assert by_id["T080"]["excluded"] is False
     assert by_id["T079"]["excluded"] is True
     assert by_id["T088"]["excluded"] is True
+    assert by_id["T089"]["excluded"] is True
+    assert by_id["T090"]["excluded"] is True
 
 
 def test_8_all_selected_tasks_have_requirement_refs():
@@ -166,3 +169,101 @@ def test_18_excel_export_includes_approval_gates_and_traceability():
     ref_col = header.index("Requirement refs")
     cf_refs = [row[ref_col] for row in tasks_ws.iter_rows(min_row=2, values_only=True) if str(row[0] or "").startswith("CF-")]
     assert cf_refs and all(cf_refs)
+
+
+def test_19_effective_config_blocks_excluded_and_unapproved_proposed():
+    from estimator import effective_config
+    cfg = effective_config.build_effective_config(
+        profile=PVR,
+        scope={"capabilities": {
+            "llm": {"state": "CONFIRMED", "needed": True},
+            "fine_tuning": {"state": "PROPOSED", "needed": True, "user_approved": False},
+            "retrieval": {"state": "EXCLUDED", "needed": False, "user_excluded": True},
+        }},
+        mode=effective_config.MODE_PROJECT_ESTIMATION,
+    )
+    assert cfg["capabilities"]["llm"]["needed"] is True
+    assert cfg["capabilities"]["fine_tuning"]["needed"] is False
+    assert cfg["capabilities"]["retrieval"]["state"] == "EXCLUDED"
+    assert cfg["capabilities"]["retrieval"]["needed"] is False
+
+
+def test_20_project_estimation_mode_never_bypasses_gating():
+    from estimator import effective_config
+    m = model_store.get_model()
+    r = engine.run_estimate(m, PVR, tailoring={"mode": effective_config.MODE_PROJECT_ESTIMATION})
+    by_id = {t["task_id"]: t for t in r["tasks"]}
+    assert by_id["T050"]["excluded"] is True
+    assert by_id["T038"]["excluded"] is True
+    assert r["effective_config"]["missing_scope_capabilities"] is True
+
+
+def test_21_approval_gate_shifts_dependent_phases_in_schedule():
+    m = model_store.get_model()
+    gates = domain_model.detect_approval_gates("Requires QSIRT security approval (typically 4 weeks).", 6)
+    r = engine.run_estimate(m, PVR, tailoring={"approval_gates": gates})
+    sch = r["schedule"]
+    assert sch["resolved_weeks"] > 6
+    assert sch["stretched"] is True
+    p05 = next(p for p in sch["phases"] if p["phase"] == "P05")
+    assert p05["start_day"] >= 20.0
+
+
+def test_22_resource_capacity_gap_flagged():
+    m = model_store.get_model()
+    r = engine.run_estimate(m, PVR, tailoring={"role_capacities": {"AIE": 0.1}})
+    aie = next(x for x in r["schedule"]["role_loading"] if x["role"] == "AIE")
+    assert aie["flag"] == "OVER CAPACITY"
+    assert aie["capacity_gap"] > 0
+    assert any(i["issue_id"] == "VAL-RESOURCE-001" for i in r["validation"]["issues"])
+
+
+def test_23_pdf_and_excel_reconcile_totals():
+    import io
+    from openpyxl import load_workbook
+    from estimator import exports
+    m = model_store.get_model()
+    r = engine.run_estimate(m, PVR)
+    est = {"version": 1, "status": "draft", "result": r}
+    xlsx_bytes = exports.estimate_workbook("Test", "Proj", est, [], [], [], detail=True)
+    pdf_bytes = exports.estimate_pdf("Test", "Proj", est, [], [], [], {})
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    sum_map = {row[0]: row[1] for row in wb["Summary"].iter_rows(values_only=True) if row[0]}
+    assert sum_map["TOTAL person-days"] == r["summary"]["total"] == 127.1
+    assert pdf_bytes[:4] == b"%PDF"
+
+
+def test_24_consolidation_excludes_unrelated_project_use_and_deduplicates_once(tmp_path, monkeypatch):
+    from estimator import api, store
+    monkeypatch.setenv("ESTIMATOR_DATA_DIR", str(tmp_path))
+    import importlib
+    importlib.reload(store)
+    store.init()
+    user = store.register("admin_cons", "12345678", "Admin", role="ADMIN")["user"]
+    c = store.create_client(user, "QIAGEN Cons Test")["id"]
+    # Create parent + 3 split children in group + 1 unrelated project named "use"
+    parent = store.create_project(user, c, "Corporate Finance")
+    use_proj = store.create_project(user, c, "use")
+    store.update_project(use_proj, profile_json={k: {"value": v, "source": "architect"} for k, v in PVR.items()})
+    api.create_estimate(quick=1, s=use_proj)
+
+    gid = parent.project_id
+    for idx, (uname, cap) in enumerate([("UC-001", "forecasting"), ("UC-002", "evidence_processing"), ("UC-003", "treasury")], 1):
+        cp = store.create_project(user, c, f"{uname}: Test")
+        prof = {k: {"value": v, "source": "architect"} for k, v in PVR.items()}
+        prof["_parent_project_id"] = {"value": gid, "source": "system"}
+        prof["_use_case_id"] = {"value": uname, "source": "system"}
+        prof["_consolidation_group_id"] = {"value": gid, "source": "system"}
+        prof["_owner_capability"] = {"value": cap, "source": "system"}
+        store.update_project(cp, profile_json=prof)
+        api.create_estimate(quick=1, s=cp)
+
+    cons = api._build_consolidated(user, c, selected_ids=None)
+    included_names = [u["name"] for u in cons["usecases"] if u["selected"]]
+    excluded_names = [e["name"] for e in cons["excluded_projects"]]
+    assert len(included_names) == 3
+    assert "use" in excluded_names
+    assert "use" not in included_names
+    # True deduplicated recalculation: summary.total < gross_summary.total
+    assert cons["summary"]["total"] < cons["gross_summary"]["total"]
+    assert cons["deduplication_audit"]

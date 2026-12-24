@@ -235,9 +235,10 @@ def test_qiagen_all_7_fixes():
             "assumed_parameters": [{"field": "docs", "label": "Documents", "value": 50000}],
         },
     )
-    # PoC production-only tasks auto-excluded
+    # PoC production-only tasks auto-excluded (Phase 4: T079, T088 excluded; T077 PoC dashboards allowed)
     by_id = {t["task_id"]: t for t in r["tasks"]}
-    assert by_id["T077"]["excluded"] and by_id["T079"]["excluded"]
+    assert by_id["T079"]["excluded"] and by_id["T088"]["excluded"]
+    assert by_id["T077"]["excluded"] is False
 
     # Every requirement-derived task has requirement_refs populated
     assert all(by_id[tid]["requirement_refs"] for tid in ("CF-001", "CF-010", "CF-020"))

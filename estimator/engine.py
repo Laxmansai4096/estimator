@@ -108,12 +108,31 @@ def validate_profile(model: Dict[str, Any], p: Dict[str, Any]) -> List[str]:
 
 # --------------------------------------------------------------------------- effort
 def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
-    from . import domain_model
+    from . import domain_model, effective_config
     tailoring = tailoring or {}
     removed = {r["task_id"]: r.get("reason", "") for r in tailoring.get("remove", [])}
     excluded_roles = {r for r in (tailoring.get("excluded_roles") or []) if r in model["roles"]}
     excluded_phases = {ph for ph in (tailoring.get("excluded_phases") or []) if ph in model["phases"]}
-    capabilities = tailoring.get("capabilities")  # None preserves legacy parity behavior
+    eff_cfg = tailoring.get("effective_config")
+    capabilities = tailoring.get("capabilities")
+    if eff_cfg is None and capabilities is not None:
+        eff_cfg = effective_config.build_effective_config(
+            profile=p,
+            scope={"capabilities": capabilities},
+            owner_capability=tailoring.get("owner_capability") or "",
+            excluded_roles=list(excluded_roles),
+            excluded_phases=list(excluded_phases),
+            mode=effective_config.MODE_PROJECT_ESTIMATION,
+        )
+    elif eff_cfg is None and tailoring.get("mode") == effective_config.MODE_PROJECT_ESTIMATION:
+        eff_cfg = effective_config.build_effective_config(
+            profile=p,
+            scope=None,
+            owner_capability=tailoring.get("owner_capability") or "",
+            excluded_roles=list(excluded_roles),
+            excluded_phases=list(excluded_phases),
+            mode=effective_config.MODE_PROJECT_ESTIMATION,
+        )
     cplx = model["complexity"][p["complexity"]]
     comp = model["compliance"][p["compliance"]]
     sec = model["security"][p["security"]]
@@ -134,18 +153,16 @@ def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
         tid = t.get("task_id") or ""
         role_excluded = role in excluded_roles
         phase_excluded = t["phase"] in excluded_phases
-        ai_allowed, ai_reason, ai_cap = domain_model.gate_ai_task(tid, capabilities)
-        prod_blocked = bool(capabilities is not None and p.get("tier") == "PoC" and tid in domain_model.PRODUCTION_ONLY_TASKS)
-        excluded = tid in removed or role_excluded or phase_excluded or not ai_allowed or prod_blocked
+        app_ok, app_reason, app_cap, t_meta = domain_model.evaluate_task_applicability(
+            t, eff_cfg, tier=p["tier"], domain=p["domain"]
+        )
+        excluded = tid in removed or role_excluded or phase_excluded or not app_ok
         excluded_by = ""
         if tid in removed:
             excl_reason = removed.get(tid, "")
             excluded_by = "automatic" if excl_reason.startswith(("Not needed:", "Excluded automatically:")) else "user"
-        elif not ai_allowed:
-            excl_reason = ai_reason
-            excluded_by = "automatic"
-        elif prod_blocked:
-            excl_reason = f"Excluded automatically: production-only task ({domain_model.PRODUCTION_ONLY_TASKS[tid]}) not applicable for PoC tier"
+        elif not app_ok:
+            excl_reason = app_reason
             excluded_by = "automatic"
         elif phase_excluded:
             ph_name = model["phases"].get(t["phase"], {}).get("name", t["phase"])
@@ -157,12 +174,19 @@ def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
             excluded_by = "user"
         else:
             excl_reason = ""
-        task_scope = t.get("task_scope") or ("PROJECT_SHARED" if tid in domain_model.SHARED_TASK_IDS else "USE_CASE_SPECIFIC")
-        cap = t.get("capability") or (ai_cap if tid in domain_model.AI_TASK_GATES else "")
-        req_refs, mapped_reason = (
-            ([], "") if excluded else domain_model.map_task_requirements(t, tailoring.get("requirements") or [])
-        )
-        incl_reason = "" if excluded else (t.get("inclusion_reason") or mapped_reason or ai_reason or ("Standard library task" if t["source"] == "Library" else t.get("rationale", "")))
+        is_shared = tid in domain_model.SHARED_TASK_IDS or t_meta.get("scope") == "PROJECT_SHARED" or t.get("phase") == "P18"
+        task_scope = t.get("task_scope") or ("PROJECT_SHARED" if is_shared else (t_meta.get("scope") or "USE_CASE_SPECIFIC"))
+        cap = t.get("capability") or app_cap
+        shared_key = t.get("shared_task_key") or (f"SHARED:{tid}" if task_scope == "PROJECT_SHARED" else "")
+        if excluded:
+            req_refs, mapped_reason, map_type, map_conf = [], "", "UNRESOLVED", 0.0
+        else:
+            det = domain_model.map_task_requirements_detail(t, tailoring.get("requirements") or [])
+            req_refs = det["requirement_refs"]
+            mapped_reason = det["mapping_reason"]
+            map_type = det["mapping_type"]
+            map_conf = det["mapping_confidence"]
+        incl_reason = "" if excluded else (t.get("inclusion_reason") or mapped_reason or app_reason or ("Standard library task" if t["source"] == "Library" else t.get("rationale", "")))
         effort = 0.0 if excluded else xround(float(t["base_days"]) * pf * sf * um * cplx, 2)
         rows.append({
             "task_id": t.get("task_id"), "phase": t["phase"], "phase_name": model["phases"][t["phase"]]["name"],
@@ -174,7 +198,10 @@ def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
             "uplift_mult": um, "complexity_mult": cplx, "effort_days": effort, "source": t["source"],
             "excluded": excluded, "exclusion_reason": excl_reason, "excluded_by": excluded_by,
             "inclusion_reason": incl_reason, "capability": cap, "task_scope": task_scope,
-            "dependencies": t.get("dependencies", []),
+            "shared_task_key": shared_key,
+            "owner_use_case_id": t.get("owner_use_case_id") or ((eff_cfg or {}).get("use_case_id") or ""),
+            "dependencies": t.get("dependencies") or t_meta.get("dependencies") or [],
+            "mapping_type": map_type, "mapping_confidence": map_conf,
             "rationale": t.get("rationale", ""), "requirement_refs": req_refs,
         })
     return rows
@@ -253,7 +280,7 @@ def working_days(model, geography: str, start: dt.date, count: int):
 
 
 # --------------------------------------------------------------------------- schedule
-def _phase_windows(model, tasks, total_days: float):
+def _phase_windows(model, tasks, total_days: float, gate_finish_day: float = 0.0):
     order = [c for c in model["phases"] if c != "P18"]
     effort = defaultdict(float)
     for t in tasks:
@@ -262,8 +289,38 @@ def _phase_windows(model, tasks, total_days: float):
     f = model["config"]["phase_overlap"]
     if not active:
         return {}
-    # Scale so that the phase that finishes last ends on the final day. (Scaling to the last phase's end is wrong
-    # when an earlier, longer phase outlasts it: that phase would run past the end date and lose effort.)
+    # Scale so that the phase that finishes last ends on the final day.
+    # If a mandatory approval gate (e.g. QSIRT/HLD) constrains P05+, enforce gate_finish_day.
+    if gate_finish_day > 0:
+        windows, cursor = {}, 0.0
+        pre = [c for c in active if c in ("P01", "P02", "P03", "P04")]
+        post = [c for c in active if c not in ("P01", "P02", "P03", "P04")]
+        pre_latest = 0.0
+        for c in pre:
+            pre_latest = max(pre_latest, cursor + effort[c])
+            cursor += effort[c] * (1 - f)
+        post_start = max(cursor, min(gate_finish_day, total_days * 0.85))
+        post_span_raw = 0.0
+        pcur = 0.0
+        for c in post:
+            post_span_raw = max(post_span_raw, pcur + effort[c])
+            pcur += effort[c] * (1 - f)
+        avail_post = max(1.0, total_days - post_start)
+        k_pre = min(1.0, post_start / pre_latest) if pre_latest > 0 else 1.0
+        k_post = avail_post / post_span_raw if post_span_raw > 0 else 1.0
+        cursor = 0.0
+        for c in pre:
+            d = effort[c] * k_pre
+            windows[c] = (cursor, cursor + d)
+            cursor += d * (1 - f)
+        cursor = post_start
+        for c in post:
+            d = effort[c] * k_post
+            windows[c] = (cursor, cursor + d)
+            cursor += d * (1 - f)
+        windows["P18"] = (0.0, float(total_days))
+        return windows
+
     cursor, latest = 0.0, 0.0
     for c in active:
         latest = max(latest, cursor + effort[c])
@@ -291,7 +348,7 @@ def _daily_load(tasks, windows, n_days: int):
     return load
 
 
-def build_schedule(model, p, tasks, summary, extra_roles=None) -> Dict[str, Any]:
+def build_schedule(model, p, tasks, summary, extra_roles=None, approval_gates=None, role_capacities=None) -> Dict[str, Any]:
     cfg = model["config"]
     avail = availability(model, p)
     gran = cfg["min_fte_granularity"]
@@ -304,11 +361,21 @@ def build_schedule(model, p, tasks, summary, extra_roles=None) -> Dict[str, Any]
     sched_tasks = [dict(t, effort_days=t["effort_days"] * uplift) for t in tasks]
     sched_tasks.append({"phase": "P18", "primary_role": "PM", "effort_days": summary["pm_overhead"]})
 
+    # Approval-gate dependency enforcement (Phase 13)
+    ag = approval_gates if isinstance(approval_gates, dict) else {}
+    gate_lead_weeks = float(ag.get("max_lead_weeks") or 0) if ag.get("gates") and ag.get("scenario") != "before_start" else 0.0
+    gate_finish_day = gate_lead_weeks * per_week
     n_days, binding, iterations = ref_days, [], 0
+    if gate_finish_day > 0 and gate_finish_day >= ref_days * 0.6:
+        min_feasible = math.ceil(gate_finish_day + max(2.0 * per_week, ref_days * 0.5))
+        if min_feasible > n_days:
+            n_days = min_feasible
+            binding.append(f"Mandatory approval gate(s) require {gate_lead_weeks:g} week(s) before dependent implementation (P05+)")
+
     key_of = week_key(model, p["geography"])
     while True:
         iterations += 1
-        windows = _phase_windows(model, sched_tasks, n_days)
+        windows = _phase_windows(model, sched_tasks, n_days, gate_finish_day=gate_finish_day)
         load = _daily_load(sched_tasks, windows, n_days)
         days, skipped, missing = working_days(model, p["geography"], start, n_days)
         weeks = []
@@ -330,10 +397,10 @@ def build_schedule(model, p, tasks, summary, extra_roles=None) -> Dict[str, Any]
             break
         if over_fte:
             worst = max(over_fte.values()) / cfg["max_fte_per_role"]
-            binding = [f"{r}: peak {v:.2f} FTE > max {cfg['max_fte_per_role']}" for r, v in over_fte.items()]
+            binding.append("; ".join(f"{r}: peak {v:.2f} FTE > max {cfg['max_fte_per_role']}" for r, v in over_fte.items()))
             n_days = max(n_days + 1, math.ceil(n_days * min(worst, 1.5)))
         else:
-            binding = [f"Team ramp +{max_ramp:.2f} people in one week > max {cfg['max_ramp_per_week']}"]
+            binding.append(f"Team ramp +{max_ramp:.2f} people in one week > max {cfg['max_ramp_per_week']}")
             n_days = max(n_days + 1, math.ceil(n_days * 1.05))
 
     def day_date(x: float) -> str:
@@ -349,16 +416,34 @@ def build_schedule(model, p, tasks, summary, extra_roles=None) -> Dict[str, Any]
     phases.sort(key=lambda x: (x["phase"] == "P18", x["start_day"]))
     loading = []
     extra_set = set(extra_roles or ())
+    caps_map = {str(k): float(v) for k, v in (role_capacities or {}).items() if v not in (None, "")}
     for role in model["roles"]:
         if role not in role_weeks:
             if role in extra_set:
+                avail_fte = caps_map.get(role)
                 loading.append({"role": role, "title": model["roles"][role]["title"],
-                                "weekly_fte": [0.0] * len(weeks), "peak_fte": 0.0, "flag": "NO TASKS"})
+                                "weekly_fte": [0.0] * len(weeks), "peak_fte": 0.0,
+                                "required_fte": 0.0, "available_fte": avail_fte,
+                                "allocated_fte": 0.0, "capacity_gap": 0.0 if avail_fte is not None else None,
+                                "flag": "NO TASKS"})
             continue
+        req_fte = round(peak[role], 2)
+        avail_fte = caps_map.get(role)
+        gap = round(max(0.0, req_fte - avail_fte), 2) if avail_fte is not None else None
+        alloc_fte = round(min(req_fte, avail_fte), 2) if avail_fte is not None else req_fte
+        if peak[role] > cfg["max_fte_per_role"] + 1e-9:
+            r_flag = "OVER CAP"
+        elif avail_fte is not None and gap > 1e-9:
+            r_flag = "OVER CAPACITY"
+        elif avail_fte is not None:
+            r_flag = "OK"
+        else:
+            r_flag = "UNVERIFIED"
         loading.append({"role": role, "title": model["roles"][role]["title"],
                         "weekly_fte": [round(v, 2) for v in role_weeks[role]],
-                        "peak_fte": round(peak[role], 2),
-                        "flag": "OK" if peak[role] <= cfg["max_fte_per_role"] + 1e-9 else "OVER CAP"})
+                        "peak_fte": req_fte, "required_fte": req_fte,
+                        "available_fte": avail_fte, "allocated_fte": alloc_fte,
+                        "capacity_gap": gap, "flag": r_flag})
     elapsed_cal = (days[-1] - days[0]).days + 1 if days else 0
     partial_weeks = [i + 1 for i, w in enumerate(weeks) if len(w["idx"]) < per_week]
     partial_note = (
@@ -659,9 +744,28 @@ def run_estimate(model, profile, tailoring=None, uncertainty=None) -> Dict[str, 
         raise ValueError("At least one phase must remain included in the estimate")
     custom_role_codes = [r for r in ((tailoring or {}).get("custom_role_codes") or [])
                          if r in model["roles"] and r not in excluded_roles]
+    tl = tailoring or {}
+    from . import effective_config as _ec
+    eff_cfg = tl.get("effective_config")
+    if eff_cfg is None and (tl.get("capabilities") is not None or tl.get("mode") == _ec.MODE_PROJECT_ESTIMATION):
+        eff_cfg = _ec.build_effective_config(
+            profile=profile,
+            scope={"capabilities": tl["capabilities"]} if tl.get("capabilities") is not None else None,
+            owner_capability=tl.get("owner_capability") or "",
+            excluded_roles=excluded_roles,
+            excluded_phases=excluded_phases,
+            role_capacities=tl.get("role_capacities"),
+            mode=tl.get("mode") or _ec.MODE_PROJECT_ESTIMATION,
+        )
+        tailoring = dict(tl, effective_config=eff_cfg)
+    approval_gates = tl.get("approval_gates")
+    role_capacities = tl.get("role_capacities") or ((eff_cfg or {}).get("role_capacities") if isinstance(eff_cfg, dict) else None)
     tasks = build_tasks(model, profile, tailoring)
     summary = summarise_effort(model, tasks, excluded_roles=excluded_roles, excluded_phases=excluded_phases)
-    schedule = build_schedule(model, profile, tasks, summary, extra_roles=custom_role_codes)
+    schedule = build_schedule(
+        model, profile, tasks, summary, extra_roles=custom_role_codes,
+        approval_gates=approval_gates, role_capacities=role_capacities,
+    )
     role_days = defaultdict(float)
     for t in tasks:
         role_days[t["primary_role"]] += t["effort_days"]
@@ -701,15 +805,22 @@ def run_estimate(model, profile, tailoring=None, uncertainty=None) -> Dict[str, 
     result["ai_workstream"] = ai_workstream(result, model)
     result["non_ai_workstream"] = non_ai_workstream(result, model)
     from . import domain_model as _dm, validation as _val
-    tl = tailoring or {}
     uc_breakdown = _dm.decompose_use_cases(tl.get("requirements") or [], tasks, tl.get("scope_lists"))
-    approval_gates = tl.get("approval_gates")
+    unres_bucket = next((b for b in uc_breakdown if b.get("use_case") == "UNRESOLVED_SCOPE"), None)
+    unres_effort = round(float(unres_bucket.get("effort_days") or 0), 2) if unres_bucket else 0.0
+    result["scope_summary"] = {
+        "confirmed_effort": round(max(0.0, summary["delivery"] - unres_effort), 2),
+        "unresolved_effort": unres_effort,
+        "total_scenario_effort": summary["delivery"],
+    }
+    result["effective_config"] = eff_cfg
     result["use_case_breakdown"] = uc_breakdown
     result["approval_gates"] = approval_gates
     result["validation"] = _val.validate_estimate(
         result,
         classification=tl.get("classification"),
         capabilities=tl.get("capabilities"),
+        effective_config=eff_cfg,
         security_audit=tl.get("security_audit"),
         unresolved_critical_questions=int(tl.get("unresolved_critical_questions") or 0),
         parameter_conflicts=tl.get("parameter_conflicts"),
@@ -718,5 +829,6 @@ def run_estimate(model, profile, tailoring=None, uncertainty=None) -> Dict[str, 
         use_case_breakdown=uc_breakdown,
         assumed_parameters=tl.get("assumed_parameters"),
         owner_capability=tl.get("owner_capability"),
+        requirements=tl.get("requirements"),
     )
     return result
