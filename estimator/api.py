@@ -1267,10 +1267,22 @@ def split_use_cases(s: store.Scope = Depends(editable_scope), user=Depends(curre
         for q in store.list_client_questions(s):
             old_rid = q.get("requirement_id") or ""
             if old_rid in old_to_new_rid or not old_rid:
-                store.add_client_question(cs, old_to_new_rid.get(old_rid, ""), q.get("dimension", ""),
-                                          q["question"], q.get("why", ""), q.get("options") or [],
-                                          q.get("assumption_if_unknown", ""), q.get("owner", "client_business"),
-                                          q.get("category", ""), q.get("priority", "High"))
+                new_qid = store.add_client_question(
+                    cs,
+                    old_to_new_rid.get(old_rid, ""),
+                    q.get("dimension", ""),
+                    q["question"],
+                    owner=q.get("owner", "client_business"),
+                    why=q.get("why", ""),
+                    options=q.get("options") or [],
+                    assumption_if_unknown=q.get("assumption_if_unknown", ""),
+                )
+                extra_q = {}
+                for qk in ("category", "priority", "status", "answer"):
+                    if q.get(qk) not in (None, ""):
+                        extra_q[qk] = q[qk]
+                if extra_q:
+                    store.update_client_question(cs, new_qid, **extra_q)
         est_out = create_estimate(quick=1, s=cs)
         created.append({
             "project_id": cs.project_id,
