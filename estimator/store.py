@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS estimates (id TEXT PRIMARY KEY, client_id TEXT NOT NU
   created_by TEXT NOT NULL, created_at TEXT NOT NULL, reviewed_by TEXT, review_comment TEXT DEFAULT '', reviewed_at TEXT);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT, project_id TEXT, user_id TEXT,
   action TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS client_settings (client_id TEXT PRIMARY KEY, meta_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_req_scope ON requirements(client_id, project_id);
 CREATE INDEX IF NOT EXISTS ix_turn_scope ON turns(client_id, project_id, requirement_id);
 CREATE INDEX IF NOT EXISTS ix_est_scope ON estimates(client_id, project_id);
@@ -376,6 +377,21 @@ def list_members(user, client_id: str) -> List[Dict[str, Any]]:
             raise AccessDenied("No access to this client")
         return [dict(r) for r in c.execute("SELECT u.username, u.display_name FROM client_members m JOIN users u ON u.id=m.user_id "
                                            "WHERE m.client_id=? ORDER BY u.username", (client_id,))]
+
+
+def get_client_meta(client_id: str) -> Dict[str, Any]:
+    with db() as c:
+        row = c.execute("SELECT meta_json FROM client_settings WHERE client_id=?", (client_id,)).fetchone()
+        return json.loads(row["meta_json"]) if row and row["meta_json"] else {}
+
+
+def set_client_meta(client_id: str, meta: Dict[str, Any]) -> None:
+    with _lock, db() as c:
+        c.execute(
+            "INSERT INTO client_settings (client_id, meta_json, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(client_id) DO UPDATE SET meta_json=excluded.meta_json, updated_at=excluded.updated_at",
+            (client_id, json.dumps(meta or {}), now()),
+        )
 
 
 # --------------------------------------------------------------------------- projects

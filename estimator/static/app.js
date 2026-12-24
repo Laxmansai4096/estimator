@@ -285,6 +285,7 @@ function renderConsolidated(m) {
     <div class="page-head">
       <div><span class="ph-icon">📊</span><div><div class="crumb">${esc(d.client_name)} · Client-level estimation</div><h2>${mode === "consolidated" ? "Consolidated Client Estimate (Selected Use Cases)" : "Use-Case-Wise Estimation"}</h2></div></div>
       <div class="row">
+        <span class="badge ${d.validation_status === "BLOCKED" ? "bad" : d.validation_status === "PROVISIONAL" ? "warn" : "ok"}">${esc(d.validation_status || "PROVISIONAL")}</span>
         <span class="badge ${d.pending_usecases ? "warn" : "ok"}">${d.selected_usecases} selected · ${d.estimated_usecases} estimated</span>
         <button class="btn sm ${mode === "consolidated" ? "primary" : ""}" id="cmode-all">Consolidated</button>
         <button class="btn sm ${mode === "usecase" ? "primary" : ""}" id="cmode-uc">Use-case-wise</button>
@@ -292,9 +293,10 @@ function renderConsolidated(m) {
         <button class="btn sm danger" id="cons-del-client" title="Delete this client and all its use cases">🗑 Delete client</button>
       </div>
     </div>
+    ${d.validation_issues && d.validation_issues.length ? `<div class="banner ${d.validation_status === "BLOCKED" ? "bad" : "warn"}"><b>Validation (${esc(d.validation_status)}):</b> ${d.validation_issues.length} issue(s) propagated/detected. Export Excel &rarr; <i>Validation</i> sheet for full details.</div>` : ""}
     ${d.pending_usecases ? `<div class="banner warn"><b>${d.pending_usecases} selected use case(s) not yet estimated.</b> Only estimated selected use cases are included in the consolidated totals below.</div>` : ""}
     ${d.cost.mixed_currencies ? `<div class="banner warn"><b>Mixed currencies detected</b> across selected use cases. Review each use case's cost individually before quoting.</div>` : ""}
-    ${d.shared_dedup && d.shared_dedup.duplicated_shared_removed > 0 ? `<div class="banner info"><b>Shared-effort deduplication:</b> ${d.shared_dedup.shared_task_count} shared task(s) total <b>${fmt(d.shared_dedup.shared_effort_once)} PD</b> once (gross ${fmt(d.shared_dedup.shared_effort_gross)} PD across selected use cases). Deduplicated consolidated total: <b>${fmt(d.shared_dedup.deduplicated_total)} PD</b> (${fmt(d.shared_dedup.duplicated_shared_removed)} PD duplicate shared effort removed).</div>` : ""}
+    ${d.shared_dedup && d.shared_dedup.duplicated_shared_removed > 0 ? `<div class="banner info"><b>Shared-effort deduplication:</b> ${d.shared_dedup.shared_task_count} deliverable(s) reviewed. Gross: <b>${fmt(d.gross_summary ? d.gross_summary.total : d.shared_dedup.shared_effort_gross)} PD</b> &rarr; Deduplicated consolidated total: <b>${fmt(d.shared_dedup.deduplicated_total)} PD</b> (${fmt(d.shared_dedup.duplicated_shared_removed)} PD removed).</div>` : ""}
     <div class="kpis">
       ${kpi("Total effort (selected use cases)", `${fmt(sm.total)} PD`, `${fmt(d.effort_hours, 0)} hours · ${d.total_tasks} tasks`)}
       ${kpi("Combined timeline span", d.schedule.start_date ? `${d.schedule.start_date} → ${d.schedule.end_date}` : "—", `Sum of avg FTE: ${fmt(d.schedule.average_fte)}`)}

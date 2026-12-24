@@ -153,9 +153,13 @@ def build_tasks(model, p, tailoring=None) -> List[Dict[str, Any]]:
         tid = t.get("task_id") or ""
         role_excluded = role in excluded_roles
         phase_excluded = t["phase"] in excluded_phases
-        app_ok, app_reason, app_cap, t_meta = domain_model.evaluate_task_applicability(
-            t, eff_cfg, tier=p["tier"], domain=p["domain"]
+        app_dec = domain_model.evaluate_task_applicability_decision(
+            t, eff_cfg, tailoring.get("requirements") or [], tier=p["tier"], domain=p["domain"]
         )
+        app_ok = app_dec["applicable"]
+        app_reason = app_dec["reason"]
+        app_cap = ", ".join(app_dec["capability_refs"])
+        t_meta = app_dec["meta"]
         excluded = tid in removed or role_excluded or phase_excluded or not app_ok
         excluded_by = ""
         if tid in removed:
@@ -805,7 +809,10 @@ def run_estimate(model, profile, tailoring=None, uncertainty=None) -> Dict[str, 
     result["ai_workstream"] = ai_workstream(result, model)
     result["non_ai_workstream"] = non_ai_workstream(result, model)
     from . import domain_model as _dm, validation as _val
-    uc_breakdown = _dm.decompose_use_cases(tl.get("requirements") or [], tasks, tl.get("scope_lists"))
+    is_child = bool((eff_cfg or {}).get("parent_project_id")) or bool(tl.get("is_split_child"))
+    uc_breakdown = _dm.decompose_use_cases(
+        tl.get("requirements") or [], tasks, tl.get("scope_lists"), is_split_child=is_child
+    )
     unres_bucket = next((b for b in uc_breakdown if b.get("use_case") == "UNRESOLVED_SCOPE"), None)
     unres_effort = round(float(unres_bucket.get("effort_days") or 0), 2) if unres_bucket else 0.0
     result["scope_summary"] = {

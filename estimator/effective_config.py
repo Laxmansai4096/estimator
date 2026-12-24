@@ -127,6 +127,47 @@ def normalize_capabilities(
     return out
 
 
+def _infer_capabilities_from_evidence(
+    prof: Dict[str, Any],
+    reqs: List[Dict[str, Any]],
+    corpus_text: str,
+    classification: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Deterministically derive capability states from requirements, scale drivers, and corpus text."""
+    import re
+    req_text = " ".join(f"{r.get('title', '')} {r.get('description', '')}" for r in (reqs or []) if r.get("kind") != "profile")
+    combined = f"{corpus_text or ''}\n{req_text}".lower()
+    pdom = (classification or {}).get("primary_domain") or prof.get("domain") or ""
+    sub = (classification or {}).get("solution_subtype") or ""
+    out: Dict[str, Any] = {}
+
+    # Integration & UI & Personas (non-AI capabilities — never gated by AI/RAG)
+    if float(prof.get("integrations") or 0) > 0 or re.search(r"\b(integrat|api|erp|sap|sftp|connector|interface|service bus|logic apps)\b", combined):
+        out["integration"] = {"state": "DERIVED", "needed": True, "by": "evidence"}
+    if float(prof.get("channels") or 0) > 0 or re.search(r"\b(ui|user interface|dashboard|portal|screen|front[- ]end|web app|workbench)\b", combined):
+        out["user_interface"] = {"state": "DERIVED", "needed": True, "by": "evidence"}
+    if re.search(r"\b(ocr|pdf|scan|screenshot|zip file|document|parse|extract|multi[- ]format|workpaper)\b", combined):
+        out["documents"] = {"state": "DERIVED", "needed": True, "by": "evidence"}
+    if re.search(r"\b(rag|retrieval[- ]augmented|vector|semantic search|embeddings?|knowledge[- ]base)\b", combined):
+        out["retrieval"] = {"state": "DERIVED", "needed": True, "by": "evidence"}
+    if re.search(r"\b(fine[- ]?tun|lora|qlora)\b", combined):
+        out["fine_tuning"] = {"state": "DERIVED", "needed": True, "by": "evidence"}
+    if re.search(r"\b(chatbot|conversational|dialogue|copilot)\b", combined):
+        out["conversation"] = {"state": "DERIVED", "needed": True, "by": "evidence"}
+
+    if pdom == "Enterprise Integration":
+        out["integration"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
+        if "Middleware" in sub or "biztalk" in combined:
+            out["middleware_migration"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
+        out["workflow_orchestration"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
+    elif pdom == "Predictive Machine Learning":
+        out["predictive_ml"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
+    elif pdom in ("AI / GenAI", "Hybrid Solutions"):
+        if (classification or {}).get("ai_application_required", True) and re.search(r"\b(llm|genai|gen ai|gpt|gemini|claude|explanation|narrative|follow[- ]up question|summar)\b", combined):
+            out["llm"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
+    return out
+
+
 def build_effective_config(
     *,
     project_id: str = "",
@@ -134,10 +175,14 @@ def build_effective_config(
     use_case_id: str = "",
     consolidation_group_id: str = "",
     owner_capability: str = "",
+    estimate_version: Optional[int] = None,
+    model_version: str = "1.2.0",
     profile: Optional[Dict[str, Any]] = None,
     raw_profile: Optional[Dict[str, Any]] = None,
     scope: Optional[Dict[str, Any]] = None,
+    requirements: Optional[List[Dict[str, Any]]] = None,
     classification: Optional[Dict[str, Any]] = None,
+    excluded_tasks: Optional[List[str]] = None,
     excluded_roles: Optional[List[str]] = None,
     excluded_phases: Optional[List[str]] = None,
     role_capacities: Optional[Dict[str, float]] = None,
@@ -151,24 +196,10 @@ def build_effective_config(
     raw_caps = (scope or {}).get("capabilities") if isinstance(scope, dict) else None
     missing_scope = raw_caps is None
 
-    # In PROJECT_ESTIMATION mode, if scope capabilities are missing, never fall back to None/all-98;
-    # derive explicit capability map from domain/text while marking unverified ones UNKNOWN.
     if mode == MODE_PROJECT_ESTIMATION and missing_scope:
         from . import domain_model
-        derived_caps: Dict[str, Any] = {}
         cls = classification or (domain_model.classify_solution(corpus_text) if corpus_text.strip() else {})
-        pdom = cls.get("primary_domain") or prof.get("domain") or ""
-        sub = cls.get("solution_subtype") or ""
-        if pdom == "Enterprise Integration":
-            derived_caps["integration"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
-            if "Middleware" in sub:
-                derived_caps["middleware_migration"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
-            derived_caps["workflow_orchestration"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
-        elif pdom == "Predictive Machine Learning":
-            derived_caps["predictive_ml"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
-        elif pdom in ("AI / GenAI", "Hybrid Solutions"):
-            if cls.get("ai_application_required", True):
-                derived_caps["llm"] = {"state": "DERIVED", "needed": True, "by": "domain_model"}
+        derived_caps = _infer_capabilities_from_evidence(prof, requirements or [], corpus_text, cls)
         caps = normalize_capabilities(derived_caps, corpus_text=corpus_text, allow_derived_inference=True)
     elif mode == MODE_REFERENCE_PARITY and missing_scope:
         caps = {}
@@ -205,12 +236,15 @@ def build_effective_config(
         "parent_project_id": parent_project_id,
         "use_case_id": use_case_id,
         "consolidation_group_id": consolidation_group_id,
+        "estimate_version": estimate_version,
+        "model_version": model_version,
         "owner_capability": owner_capability,
         "domain": domain_eff,
         "profile_domain": prof.get("domain") or "AI / GenAI",
         "tier": prof.get("tier") or "PoC",
         "capabilities": caps,
         "parameters": param_provenance,
+        "excluded_tasks": sorted(set(excluded_tasks or [])),
         "excluded_roles": sorted(set(excluded_roles or [])),
         "excluded_phases": sorted(set(excluded_phases or [])),
         "role_capacities": dict(role_capacities or {}),

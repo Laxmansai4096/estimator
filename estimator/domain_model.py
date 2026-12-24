@@ -588,9 +588,9 @@ STANDARD_TASK_METADATA: Dict[str, Dict[str, Any]] = {
     "T030": _tm(scope="PROJECT_SHARED", mandatory=True),
     # P06 Data Pipeline, Chunking & Embedding
     "T031": _tm(scope="USE_CASE_SPECIFIC", mandatory=False),
-    "T032": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["documents"]),
+    "T032": _tm(domains=["ALL"], req_caps=["documents"]),
     "T033": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
-    "T034": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["documents", "retrieval"], op="ANY"),
+    "T034": _tm(domains=["ALL"], req_caps=["documents", "retrieval"], op="ANY"),
     "T035": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
     "T036": _tm(scope="USE_CASE_SPECIFIC", mandatory=False),
     "T037": _tm(domains=["AI / GenAI", "Hybrid Solutions"], req_caps=["retrieval"]),
@@ -680,68 +680,149 @@ STANDARD_TASK_METADATA: Dict[str, Dict[str, Any]] = {
 }
 
 
-def evaluate_task_applicability(
+def evaluate_task_applicability_decision(
     task: Dict[str, Any],
     effective_config: Optional[Dict[str, Any]] = None,
+    requirement_registry: Optional[List[Dict[str, Any]]] = None,
     *,
     tier: str = "PoC",
     domain: str = "AI / GenAI",
-) -> Tuple[bool, str, str, Dict[str, Any]]:
-    """Evaluate task applicability in strict order (Phase 3 & 4):
-    1. Domain applicability
-    2. Capability applicability
-    3. Tier / deployment_scope applicability
-    4. Use-case ownership (CF-* / EI-*)
-    In REFERENCE_PARITY mode with no capabilities, preserves legacy ungated behavior.
-    """
+) -> Dict[str, Any]:
+    """Authoritative structured task applicability evaluator (Phase 7 & 8).
+    Used identically by BOTH task selection (engine.build_tasks) AND validation (validation.py)."""
     tid = str(task.get("task_id") or "")
     meta = STANDARD_TASK_METADATA.get(tid) or _tm(
         req_caps=task.get("required_capabilities"),
         scope=task.get("task_scope") or "USE_CASE_SPECIFIC",
         dep_scope=task.get("deployment_scope") or "ALL",
     )
+
+    def _dec(applicable: bool, status: str, reason: str, cap_refs=None) -> Dict[str, Any]:
+        return {
+            "task_id": tid,
+            "applicable": applicable,
+            "status": status,
+            "reason": reason,
+            "requirement_refs": list(task.get("requirement_refs") or []),
+            "capability_refs": list(cap_refs or []),
+            "evidence_refs": [],
+            "decision_source": "RULE",
+            "rule_version": "2.2.0",
+            "meta": meta,
+        }
+
     if effective_config is None:
-        return True, "", "", meta
+        return _dec(True, "INCLUDED", "Reference parity mode (no effective config)")
+
     mode = effective_config.get("mode") or "PROJECT_ESTIMATION"
-    caps = effective_config.get("capabilities")
+    caps = effective_config.get("capabilities") or {}
     eff_tier = effective_config.get("tier") or tier
     eff_domain = effective_config.get("domain") or domain
     owner_cap = effective_config.get("owner_capability") or ""
+    params = effective_config.get("parameters") or {}
 
     if mode == "REFERENCE_PARITY" and not caps:
-        return True, "", "", meta
+        return _dec(True, "INCLUDED", "Reference parity mode")
 
-    # 1. Domain applicability (Enterprise Integration skips AI-only library tasks unless Hybrid)
+    # 1. Explicit user exclusion
+    if tid in (effective_config.get("excluded_tasks") or []):
+        return _dec(False, "EXCLUDED", f"Explicitly excluded by user ({tid})")
+
+    # 2. Domain applicability (Enterprise Integration skips AI-only library tasks unless Hybrid)
     allowed_domains = meta.get("applies_to_domains") or ["ALL"]
     if "ALL" not in allowed_domains and eff_domain not in allowed_domains:
         if not (eff_domain == "Hybrid Solutions" and any(d in ("AI / GenAI", "Enterprise Integration") for d in allowed_domains)):
-            return False, f"Excluded automatically: task domain ({', '.join(allowed_domains)}) does not match '{eff_domain}'", "", meta
-
-    # 2. Capability applicability
-    req_caps = list(meta.get("required_capabilities") or task.get("required_capabilities") or [])
-    if req_caps:
-        active = active_capability_set(caps or {})
-        op = str(meta.get("capability_operator") or "ANY").upper()
-        matched = (all(c in active for c in req_caps) if op == "ALL" else bool(active & set(req_caps)))
-        if not matched:
-            return (
-                False,
-                f"Excluded automatically: required capability ({', '.join(req_caps)}) is not CONFIRMED/DERIVED",
-                ", ".join(req_caps),
-                meta,
-            )
+            return _dec(False, "EXCLUDED", f"Excluded automatically: task domain ({', '.join(allowed_domains)}) does not match '{eff_domain}'")
 
     # 3. Tier / deployment_scope applicability
     dep_scope = str(meta.get("deployment_scope") or "ALL").upper()
     if eff_tier == "PoC" and dep_scope == "PRODUCTION":
         desc = PRODUCTION_ONLY_TASKS.get(tid) or task.get("task") or tid
-        return False, f"Excluded automatically: production-only task ({desc}) not applicable for PoC tier", "", meta
+        return _dec(False, "EXCLUDED", f"Excluded automatically: production-only task ({desc}) not applicable for PoC tier")
 
     # 4. Use-case ownership isolation (split projects)
     if owner_cap and task.get("capability") and task.get("capability") != owner_cap:
-        return False, f"Excluded automatically: belongs to '{task['capability']}', not '{owner_cap}'", task["capability"], meta
+        return _dec(False, "EXCLUDED", f"Excluded automatically: belongs to '{task['capability']}', not '{owner_cap}'", [task["capability"]])
 
-    return True, "", ", ".join(req_caps), meta
+    # 5. Requirement / parameter evidence overrides for non-AI tasks (T008, T020, T032, T034, T053, T054)
+    req_text = " ".join(
+        f"{r.get('title', '')} {r.get('description', '')}"
+        for r in (requirement_registry or []) if r.get("kind") != "profile"
+    ).lower()
+
+    def _pval(name: str, default: float = 0.0) -> float:
+        v = params.get(name)
+        if isinstance(v, dict):
+            v = v.get("value")
+        try:
+            return float(v) if v not in (None, "") else default
+        except (TypeError, ValueError):
+            return default
+
+    active = active_capability_set(caps)
+    if tid == "T008":
+        if ("user_interface" in active or "conversation" in active or _pval("personas") >= 2
+                or re.search(r"\b(persona|user journey|stakeholder|reviewer|approver|auditor|analyst|role)\b", req_text)):
+            return _dec(True, "INCLUDED", "Persona / user-journey analysis required", ["personas"])
+        return _dec(False, "EXCLUDED", "Excluded automatically: no multi-persona or user-journey requirement", ["personas"])
+
+    if tid in ("T020", "T054"):
+        if ("integration" in active or _pval("integrations") >= 1
+                or re.search(r"\b(integrat|api|erp|sap|sftp|connector|interface|service bus|logic apps|source system)\b", req_text)):
+            return _dec(True, "INCLUDED", "System integration / interface requirement confirmed", ["integration"])
+        return _dec(False, "EXCLUDED", "Excluded automatically: no integration requirement or interface count", ["integration"])
+
+    if tid == "T053":
+        if ("user_interface" in active or _pval("channels") >= 1
+                or re.search(r"\b(ui|user interface|dashboard|portal|screen|front[- ]?end|web app|workbench)\b", req_text)):
+            return _dec(True, "INCLUDED", "User interface / channel implementation required", ["user_interface"])
+        return _dec(False, "EXCLUDED", "Excluded automatically: backend-only scope with no UI/channel requirement", ["user_interface"])
+
+    if tid == "T032":
+        if "documents" in active and not caps.get("documents", {}).get("user_excluded"):
+            # Skip OCR-heavy parsing if requirements explicitly state structured DB/CSV-only with no files/PDF/images
+            if req_text and re.search(r"\b(text[- ]only|plain text|csv only|structured sql)\b", req_text) and not re.search(r"\b(ocr|pdf|scan|screenshot|zip|image)\b", req_text):
+                return _dec(False, "EXCLUDED", "Excluded automatically: text-only structured input does not require OCR/layout parsing", ["documents"])
+            return _dec(True, "INCLUDED", "Document / multi-format evidence parsing required", ["documents"])
+        if re.search(r"\b(ocr|pdf|scan|screenshot|zip file|multi[- ]format|document parsing|extract)\b", req_text) and not caps.get("documents", {}).get("user_excluded"):
+            return _dec(True, "INCLUDED", "Document parsing required by requirements", ["documents"])
+        return _dec(False, "EXCLUDED", "Excluded automatically: required capability (documents) is not active", ["documents"])
+
+    if tid == "T034":
+        if ("documents" in active or "retrieval" in active
+                or re.search(r"\b(metadata|taxonomy|classification|evidence organization|tagging|categor)\b", req_text)):
+            return _dec(True, "INCLUDED", "Metadata taxonomy / evidence classification required", ["documents"])
+        return _dec(False, "EXCLUDED", "Excluded automatically: required capability (documents, retrieval) is not active", ["documents", "retrieval"])
+
+    # 6. General capability applicability
+    req_caps = list(meta.get("required_capabilities") or task.get("required_capabilities") or [])
+    if req_caps:
+        op = str(meta.get("capability_operator") or "ANY").upper()
+        matched = (all(c in active for c in req_caps) if op == "ALL" else bool(active & set(req_caps)))
+        if not matched:
+            return _dec(
+                False,
+                "EXCLUDED",
+                f"Excluded automatically: required capability ({', '.join(req_caps)}) is not CONFIRMED/DERIVED",
+                req_caps,
+            )
+
+    return _dec(True, "INCLUDED", "Applicable to effective project configuration", req_caps)
+
+
+def evaluate_task_applicability(
+    task: Dict[str, Any],
+    effective_config: Optional[Dict[str, Any]] = None,
+    *,
+    tier: str = "PoC",
+    domain: str = "AI / GenAI",
+    requirements: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[bool, str, str, Dict[str, Any]]:
+    """Tuple wrapper around evaluate_task_applicability_decision for backward compatibility."""
+    d = evaluate_task_applicability_decision(
+        task, effective_config, requirements, tier=tier, domain=domain
+    )
+    return d["applicable"], d["reason"], ", ".join(d["capability_refs"]), d["meta"]
 
 # Approval-gate detection (Problem 6)
 APPROVAL_GATE_PATTERN = r"\bqsirt\b|\bhld approval\b|high[- ]level design.*approv|architecture review board|\bsecurity approval\b|\bcab\b|change advisory"
@@ -796,10 +877,21 @@ def _infer_capability_owner(text: str) -> str:
     """Identify the dominant functional domain capability of a use case or requirement
     so USE_CASE_SPECIFIC tasks never leak across independent use cases."""
     low = (text or "").lower()
+    # Weighted domain signals: treasury-specific terms (netting, intercompany, tax clearance, liquidity)
+    # and audit-specific terms (audit evidence, workpaper, control-rule) outrank incidental words like "forecast".
     scores = {
-        "forecasting": len(re.findall(r"forecast|sales outlook|driver[- ]based|variance|version bridge|backtest|investor relations", low)),
-        "evidence_processing": len(re.findall(r"audit|evidence|control[- ]rule|workpaper|screenshot|zip file|sox|compliance control|two[- ]step sign", low)),
-        "treasury": len(re.findall(r"treasury|netting|intercompany|liquidity|cash[- ]flow|funding proposal|transfer[- ]pricing|tax approval|no[- ]payment", low)),
+        "forecasting": (
+            3 * len(re.findall(r"driver[- ]based forecast|always[- ]on.*forecast|sales outlook|version bridge|driver attribution|corporate controlling|investor relations|kpi backtest", low))
+            + len(re.findall(r"\bforecast|\bvariance", low))
+        ),
+        "evidence_processing": (
+            3 * len(re.findall(r"audit evidence|workpaper|head of internal audit|control[- ]rule|two[- ]step sign|screenshot|zip file|sox control", low))
+            + len(re.findall(r"\bevidence|\baudit\b", low))
+        ),
+        "treasury": (
+            3 * len(re.findall(r"treasury|intercompany|netting|liquidity|tax clearance|tax approval|funding proposal|funding[- ]limit|transfer[- ]pricing|no[- ]payment|entity balance|separation[- ]of[- ]duties", low))
+            + len(re.findall(r"cash[- ]flow", low))
+        ),
     }
     best, val = max(scores.items(), key=lambda x: x[1])
     return best if val > 0 else ""
@@ -869,8 +961,10 @@ def map_task_requirements(task: Dict[str, Any], requirements: List[Dict[str, Any
             top = [ref for _, ref in scored[:3]]
             return top, task.get("inclusion_reason") or f"Mapped by requirement match: {', '.join(top)}"
 
-    if role in ("PM", "SA", "SEC", "SRE", "APE"):
-        return ["MANDATORY-DELIVERY"], task.get("inclusion_reason") or "Mandatory platform / architecture / security delivery activity"
+    meta = STANDARD_TASK_METADATA.get(tid) or {}
+    if role in ("PM", "SA", "SEC", "SRE", "APE") or meta.get("mandatory"):
+        label = "MANDATORY-GOVERNANCE" if meta.get("scope") == "PROJECT_SHARED" else "MANDATORY-DELIVERY"
+        return [label], task.get("inclusion_reason") or "Mandatory foundational / delivery / governance activity"
     return [], task.get("inclusion_reason") or ""
 
 
@@ -897,6 +991,23 @@ def classify_requirement_ownership(
 ) -> List[Dict[str, Any]]:
     """Build canonical requirement ownership registry (Phase 5).
     Preserves manual ownership overrides when present on rubric._ownership."""
+    # First learn each UC's dominant capability from its name + any requirements explicitly tagged with it
+    uc_cap_map: Dict[str, str] = {}
+    for u in uc_names:
+        c = _infer_capability_owner(u)
+        if c:
+            uc_cap_map[u] = c
+    for r in requirements:
+        if r.get("kind") == "profile":
+            continue
+        text = f"{r.get('title', '')} {r.get('description', '')}".lower()
+        for u in uc_names:
+            m_uc = re.search(r"\b(uc[-_ ]?\d{1,3})\b", u, re.I)
+            if u.lower() in text or (m_uc and re.search(r"\b" + re.escape(m_uc.group(1)) + r"\b", text, re.I)):
+                c = _infer_capability_owner(text)
+                if c and u not in uc_cap_map:
+                    uc_cap_map[u] = c
+
     out: List[Dict[str, Any]] = []
     for r in requirements:
         if r.get("kind") == "profile":
@@ -920,15 +1031,16 @@ def classify_requirement_ownership(
         elif len(explicit_ucs) > 1:
             scope, primary, app, conf = "CROSS_USE_CASE", explicit_ucs[0], explicit_ucs, 0.85
         else:
-            # Domain-capability ownership check before falling back to shared/unresolved
-            cap_owner = _infer_capability_owner(text)
-            cap_ucs = [u for u in uc_names if _infer_capability_owner(u) == cap_owner] if cap_owner else []
-            if len(cap_ucs) == 1:
-                scope, primary, app, conf = "USE_CASE_SPECIFIC", cap_ucs[0], cap_ucs, 0.8
-            elif re.search(r"\b(security|sso|rbac|managed identit|key vault|audit log|landing zone|ci/cd|governance|qsirt|hld|shared)\b", text):
+            # Explicit shared security/governance check before capability fallback when no UC marker is present
+            if re.search(r"\b(shared|security|sso|rbac|managed identit|key vault|audit log|landing zone|ci/cd|governance|qsirt|hld)\b", text) and not re.search(r"\b(treasury|netting|forecast|workpaper|screenshot|zip file)\b", text):
                 scope, primary, app, conf = "PROJECT_SHARED", "SHARED", list(uc_names), 0.85
             else:
-                scope, primary, app, conf = "UNRESOLVED_SCOPE", "", [], 0.3
+                cap_owner = _infer_capability_owner(text)
+                cap_ucs = [u for u in uc_names if uc_cap_map.get(u) == cap_owner] if cap_owner else []
+                if len(cap_ucs) == 1:
+                    scope, primary, app, conf = "USE_CASE_SPECIFIC", cap_ucs[0], cap_ucs, 0.8
+                else:
+                    scope, primary, app, conf = "UNRESOLVED_SCOPE", "", [], 0.3
         out.append({
             "requirement_id": r.get("ref") or r.get("id"),
             "primary_use_case_id": primary,
@@ -960,13 +1072,123 @@ def check_requirement_coverage(
     return uncovered
 
 
+# --------------------------------------------------------------------------- Deliverable-based Shared-Effort Registry (Phases 13-15)
+# FULLY_SHARED: genuinely single program-level deliverable reused once across use cases.
+# NOT_SHARED: distinct per-use-case deliverables even when task IDs match.
+# UNRESOLVED: candidate shared/partial work requiring explicit reuse evidence or architect approval
+#             (conservative baseline retains gross effort until approved — never silently removes 12->4 or 20.7->6.9).
+FULLY_SHARED_DELIVERABLES = {
+    "T001": ("DELIV-KICKOFF", "Program Kick-off, Stakeholder Map & RACI"),
+    "T005": ("DELIV-GOVPLAN", "Program Delivery Plan, RAID & Governance Cadence"),
+    "T025": ("DELIV-LANDING", "Shared Cloud Landing Zone & Network Foundation"),
+    "T030": ("DELIV-TOOLCHAIN", "Shared Repository, Branch Policy & Developer Toolchain"),
+    "T095": ("DELIV-PMO", "Program Management & Stakeholder Governance"),
+    "T096": ("DELIV-RAID", "Program Risk, Issue, Dependency & Assumption Management"),
+    "T097": ("DELIV-PROC", "Vendor, Licence & Procurement Coordination"),
+    "T098": ("DELIV-QA-GATE", "Program Deliverable QA & Phase-Gate Reviews"),
+}
+NOT_SHARED_DELIVERABLES = {
+    "T013": "Separate data access, entitlement and data-sharing agreements per source system",
+    "T022": "Independent capacity & sizing profile per use case",
+    "T029": "Distinct data platform & storage configuration per use case",
+    "T070": "Separate DPIA & privacy assessment per processing purpose",
+}
+
+
+def classify_shared_deliverable(
+    task_id: str,
+    task_name: str,
+    occurrences: List[Dict[str, Any]],
+    manual_reuse: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Classify a candidate shared task across multiple use cases using deliverable-based rules.
+    Never deduplicates solely because task IDs match.
+    Preserves gross effort for UNRESOLVED / NOT_SHARED tasks."""
+    manual = (manual_reuse or {}).get(task_id) if isinstance(manual_reuse, dict) else None
+    gross = round(sum(float(x.get("effort_days") or 0) for x in occurrences), 2)
+    uc_ids = [str(x.get("_project_name") or x.get("owner_use_case_id") or "") for x in occurrences]
+    if manual and manual.get("reuse_status") in ("FULLY_SHARED", "PARTIALLY_SHARED", "NOT_SHARED", "UNRESOLVED"):
+        st = manual["reuse_status"]
+        if st == "FULLY_SHARED":
+            foundation = round(max(float(x.get("effort_days") or 0) for x in occurrences), 2)
+            uc_eff = 0.0
+        elif st == "PARTIALLY_SHARED":
+            foundation = round(float(manual.get("shared_effort") or 0.0), 2)
+            uc_eff = round(float(manual.get("use_case_specific_effort") or max(0.0, gross - foundation)), 2)
+        else:
+            foundation, uc_eff = 0.0, gross
+        retained = round(min(gross, foundation + uc_eff), 2)
+        return {
+            "deliverable_id": manual.get("deliverable_id") or f"DELIV-{task_id}",
+            "deliverable_name": task_name,
+            "reuse_status": st,
+            "reuse_evidence": manual.get("reuse_evidence") or "Architect-approved manual reuse decision",
+            "applicable_use_case_ids": uc_ids,
+            "shared_foundation_effort": foundation,
+            "use_case_specific_effort": uc_eff,
+            "retained_effort": retained,
+            "removed_effort": round(max(0.0, gross - retained), 2),
+            "approval_status": "Approved" if manual.get("approved", True) else "Pending",
+        }
+
+    if task_id in FULLY_SHARED_DELIVERABLES:
+        did, dname = FULLY_SHARED_DELIVERABLES[task_id]
+        foundation = round(max(float(x.get("effort_days") or 0) for x in occurrences), 2)
+        return {
+            "deliverable_id": did,
+            "deliverable_name": dname,
+            "reuse_status": "FULLY_SHARED",
+            "reuse_evidence": "Single program-level foundation/governance deliverable reused across use cases",
+            "applicable_use_case_ids": uc_ids,
+            "shared_foundation_effort": foundation,
+            "use_case_specific_effort": 0.0,
+            "retained_effort": foundation,
+            "removed_effort": round(max(0.0, gross - foundation), 2),
+            "approval_status": "Rule-Verified",
+        }
+
+    if task_id in NOT_SHARED_DELIVERABLES:
+        return {
+            "deliverable_id": f"DELIV-{task_id}",
+            "deliverable_name": task_name,
+            "reuse_status": "NOT_SHARED",
+            "reuse_evidence": NOT_SHARED_DELIVERABLES[task_id],
+            "applicable_use_case_ids": uc_ids,
+            "shared_foundation_effort": 0.0,
+            "use_case_specific_effort": gross,
+            "retained_effort": gross,
+            "removed_effort": 0.0,
+            "approval_status": "Rule-Verified",
+        }
+
+    # Candidate partial/shared tasks (T002, T003, T007, T014, T015, T018, T021, T023, T026, T027, T068, T071-T078, T081, T091, T094):
+    # Without explicit reuse confirmation, mark UNRESOLVED and retain conservative gross effort (removed = 0).
+    return {
+        "deliverable_id": f"DELIV-{task_id}",
+        "deliverable_name": task_name,
+        "reuse_status": "UNRESOLVED",
+        "reuse_evidence": "Requires architect confirmation of shared foundation vs use-case-specific scope; gross effort retained conservatively",
+        "applicable_use_case_ids": uc_ids,
+        "shared_foundation_effort": 0.0,
+        "use_case_specific_effort": gross,
+        "retained_effort": gross,
+        "removed_effort": 0.0,
+        "approval_status": "Unresolved",
+    }
+
+
 # --------------------------------------------------------------------------- Per-use-case decomposition (Problem 1)
 def decompose_use_cases(
     requirements: List[Dict[str, Any]],
     tasks: List[Dict[str, Any]],
     scope_lists: Optional[Dict[str, Any]] = None,
+    *,
+    is_split_child: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Group requirements and active tasks into independent use-case buckets + SHARED + UNRESOLVED_SCOPE."""
+    """Group requirements and active tasks into independent use-case buckets + SHARED + UNRESOLVED_SCOPE.
+    Already-split child projects are NEVER re-decomposed as multi-use-case projects (Defect G)."""
+    if is_split_child:
+        return []
     uc_names = list((scope_lists or {}).get("use_cases") or [])
     if len(uc_names) < 2:
         found = []

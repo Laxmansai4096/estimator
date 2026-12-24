@@ -411,27 +411,73 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
             "custom_roles": [x["code"] for x in _custom_roles(s)],
         })
 
-    # True task-level deduplication & overhead/contingency recalculation (Phase 11)
+    from . import domain_model
+    client_meta = store.get_client_meta(client_id)
+    reuse_overrides = client_meta.get("reuse_overrides") or {}
+    role_capacities = client_meta.get("role_capacities") or {}
+
+    # Deliverable-based shared-effort deduplication (Phases 13-17)
     retained_shared_tasks: List[Dict[str, Any]] = []
     deduplication_audit: List[Dict[str, Any]] = []
+    shared_deliverables_out: List[Dict[str, Any]] = []
+    retained_uc_tasks_from_shared: List[Dict[str, Any]] = []
+    uc_names_sel = [u["name"] for u in usecases if u.get("selected") and u.get("estimated")]
+
+    # Group candidate shared tasks by (task_id, implementation_context) so different contexts are never conflated
     for skey, occs in sorted(shared_occurrences.items()):
         rep = max(occs, key=lambda x: float(x.get("effort_days") or 0))
+        tid = str(rep.get("task_id") or "")
         gross_eff = round(sum(float(x.get("effort_days") or 0) for x in occs), 2)
-        ret_eff = round(float(rep.get("effort_days") or 0), 2)
-        rem_eff = round(max(0.0, gross_eff - ret_eff), 2)
-        retained_shared_tasks.append(rep)
+        d_info = domain_model.classify_shared_deliverable(tid, rep.get("task") or "", occs, manual_reuse=reuse_overrides)
+        ret_eff = d_info["retained_effort"]
+        rem_eff = d_info["removed_effort"]
+        # Per-use-case retained effort breakdown
+        per_uc = {uname: 0.0 for uname in uc_names_sel[:3]}
+        if d_info["reuse_status"] in ("NOT_SHARED", "UNRESOLVED"):
+            for x in occs:
+                pn = x.get("_project_name") or ""
+                if pn in per_uc:
+                    per_uc[pn] = round(per_uc[pn] + float(x.get("effort_days") or 0), 2)
+            for x in occs:
+                retained_uc_tasks_from_shared.append(dict(x))
+        elif d_info["reuse_status"] == "PARTIALLY_SHARED":
+            # Retain shared foundation once + proportional UC-specific portion
+            retained_shared_tasks.append(dict(rep, effort_days=d_info["shared_foundation_effort"],
+                                              deliverable_id=d_info["deliverable_id"], reuse_status="PARTIALLY_SHARED"))
+            if d_info["use_case_specific_effort"] > 0 and occs:
+                each_uc = round(d_info["use_case_specific_effort"] / len(occs), 2)
+                for x in occs:
+                    retained_uc_tasks_from_shared.append(dict(x, effort_days=each_uc, task_scope="USE_CASE_SPECIFIC"))
+                    pn = x.get("_project_name") or ""
+                    if pn in per_uc:
+                        per_uc[pn] = round(per_uc[pn] + each_uc, 2)
+        else:  # FULLY_SHARED
+            retained_shared_tasks.append(dict(rep, effort_days=d_info["shared_foundation_effort"],
+                                              deliverable_id=d_info["deliverable_id"], reuse_status="FULLY_SHARED"))
+        uc_vals = list(per_uc.values())
+        shared_deliverables_out.append(d_info)
         deduplication_audit.append({
-            "task_id": rep.get("task_id"),
+            "task_id": tid,
             "task": rep.get("task"),
+            "deliverable_id": d_info["deliverable_id"],
             "shared_task_key": skey,
+            "reuse_classification": d_info["reuse_status"],
+            "applicable_use_cases": ", ".join(d_info["applicable_use_case_ids"]),
             "standalone_occurrences": len(occs),
             "gross_effort": gross_eff,
+            "shared_foundation_effort": d_info["shared_foundation_effort"],
+            "uc1_retained": uc_vals[0] if len(uc_vals) > 0 else 0.0,
+            "uc2_retained": uc_vals[1] if len(uc_vals) > 1 else 0.0,
+            "uc3_retained": uc_vals[2] if len(uc_vals) > 2 else 0.0,
+            "cross_use_case_effort": 0.0,
             "retained_effort": ret_eff,
             "removed_effort": rem_eff,
-            "reason": f"Reusable project-level deliverable counted once across {len(occs)} project(s)",
+            "evidence": d_info["reuse_evidence"],
+            "reason": f"{d_info['reuse_status']}: {d_info['reuse_evidence']}",
+            "approval_status": d_info["approval_status"],
         })
 
-    retained_all = uc_specific_tasks + retained_shared_tasks
+    retained_all = uc_specific_tasks + retained_shared_tasks + retained_uc_tasks_from_shared
     if retained_all:
         dedup_del = engine.xround(sum(float(t["effort_days"]) for t in retained_all if t.get("phase") != "P18"), 1)
         dedup_pm = engine.xround(sum(float(t["effort_days"]) for t in retained_all if t.get("phase") == "P18"), 1)
@@ -448,6 +494,90 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
         dedup_tot = engine.xround(sum_tot, 1)
         dedup_hrs = engine.xround(sum_hrs, 0)
 
+    # Collect standalone phase windows, validation findings, requirements, excluded tasks & sizing
+    phase_dates: Dict[str, Dict[str, Optional[str]]] = {}
+    all_req_ownership: List[Dict[str, Any]] = []
+    all_excluded_tasks: List[Dict[str, Any]] = []
+    all_sizing_assumptions: List[Dict[str, Any]] = []
+    standalone_critical_count = 0
+    seen_val_keys = set()
+    for pinfo, s, pobj, pgid in full_projects:
+        if not (True if selected_ids is None else (pinfo["id"] in selected_ids)):
+            if selected_ids is None and active_group_id and pgid != active_group_id:
+                continue
+        ests = store.list_estimates(s)
+        if not ests:
+            continue
+        est = store.get_estimate(s, ests[0]["id"])
+        r = est["result"]
+        for ph in (r.get("schedule") or {}).get("phases") or []:
+            pc = ph["phase"]
+            pd_entry = phase_dates.setdefault(pc, {"start": ph.get("start_date"), "end": ph.get("end_date")})
+            if ph.get("start_date") and (not pd_entry["start"] or ph["start_date"] < pd_entry["start"]):
+                pd_entry["start"] = ph["start_date"]
+            if ph.get("end_date") and (not pd_entry["end"] or ph["end_date"] > pd_entry["end"]):
+                pd_entry["end"] = ph["end_date"]
+        # Propagate standalone validation findings (Defect M / Phase 19)
+        sval = r.get("validation") or {}
+        for iss in sval.get("issues") or []:
+            if iss.get("severity") == "CRITICAL":
+                standalone_critical_count += 1
+            vkey = (pinfo["id"], iss.get("issue_id"), iss.get("affected"))
+            if vkey not in seen_val_keys:
+                seen_val_keys.add(vkey)
+                validation_issues.append({
+                    "source_estimate_id": est["id"],
+                    "use_case_id": pinfo["name"],
+                    "issue_id": iss.get("issue_id"),
+                    "severity": iss.get("severity"),
+                    "category": iss.get("category"),
+                    "description": iss.get("description"),
+                    "affected": iss.get("affected"),
+                    "recommendation": iss.get("recommendation"),
+                    "resolution_status": "Open",
+                })
+        for t in r.get("tasks") or []:
+            if t.get("excluded"):
+                all_excluded_tasks.append({
+                    "use_case": pinfo["name"], "task_id": t.get("task_id"), "task": t.get("task"),
+                    "phase": t.get("phase"), "reason": t.get("exclusion_reason"), "excluded_by": t.get("excluded_by"),
+                })
+        for req_item in store.list_requirements(s):
+            if req_item.get("kind") != "profile":
+                all_req_ownership.append({
+                    "use_case": pinfo["name"], "requirement_id": req_item.get("ref"),
+                    "title": req_item.get("title"), "category": req_item.get("category"),
+                    "priority": req_item.get("priority"), "source_verified": bool(req_item.get("source_verified", 1)),
+                })
+        for ap in r.get("assumed_parameters") or []:
+            all_sizing_assumptions.append({
+                "use_case": pinfo["name"], "parameter": ap.get("label") or ap.get("field"),
+                "value": ap.get("value"), "status": "ASSUMED",
+            })
+
+    # Additional consolidated validation rules (VAL-CONSOLIDATION-005..013)
+    unresolved_reuse_n = sum(1 for d in shared_deliverables_out if d["reuse_status"] == "UNRESOLVED")
+    if unresolved_reuse_n > 0:
+        validation_issues.append({
+            "source_estimate_id": "CONSOLIDATED", "use_case_id": "ALL",
+            "issue_id": "VAL-CONSOLIDATION-013", "severity": "HIGH",
+            "category": "Shared Effort Allocation",
+            "description": f"{unresolved_reuse_n} candidate shared deliverable(s) have UNRESOLVED reuse status; conservative gross effort retained.",
+            "affected": ", ".join(d["deliverable_id"] for d in shared_deliverables_out if d["reuse_status"] == "UNRESOLVED"),
+            "recommendation": "Review Shared Tasks and confirm Fully Shared / Partially Shared / Not Shared.",
+            "resolution_status": "Open",
+        })
+    if any(da["removed_effort"] < 0 or abs(da["gross_effort"] - (da["retained_effort"] + da["removed_effort"])) > 0.05 for da in deduplication_audit):
+        validation_issues.append({
+            "source_estimate_id": "CONSOLIDATED", "use_case_id": "ALL",
+            "issue_id": "VAL-CONSOLIDATION-005", "severity": "CRITICAL",
+            "category": "Reconciliation",
+            "description": "Deduplication audit gross != retained + removed.",
+            "affected": "Deduplication Audit",
+            "recommendation": "Recalculate consolidated estimate.",
+            "resolution_status": "Open",
+        })
+
     # Consolidated role & phase loading from deduplicated tasks
     role_map: Dict[str, Dict[str, Any]] = {}
     phase_map: Dict[str, Dict[str, Any]] = {}
@@ -457,22 +587,68 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
         eff = float(t.get("effort_days") or 0)
         re_entry = role_map.setdefault(rc_code, {
             "role": rc_code, "title": model["roles"].get(rc_code, {}).get("title", rc_code),
-            "days": 0.0, "cost": 0.0, "usecases": [],
+            "days": 0.0, "shared_days": 0.0, "uc_days": 0.0, "cost": 0.0, "usecases": [],
         })
         re_entry["days"] += eff
+        if t.get("task_scope") == "PROJECT_SHARED":
+            re_entry["shared_days"] += eff
+        else:
+            re_entry["uc_days"] += eff
         re_entry["cost"] += eff * float(rates.get(rc_code, 0.0))
         pname = t.get("_project_name")
         if pname and pname not in re_entry["usecases"]:
             re_entry["usecases"].append(pname)
         pc = t.get("phase") or "P01"
+        p_win = phase_dates.get(pc) or {}
         pe = phase_map.setdefault(pc, {
             "phase": pc, "name": t.get("phase_name") or model["phases"].get(pc, {}).get("name", pc),
-            "effort_days": 0.0, "start_date": min(starts) if starts else None, "end_date": max(ends) if ends else None,
+            "effort_days": 0.0,
+            "start_date": p_win.get("start") or (min(starts) if starts else None),
+            "end_date": p_win.get("end") or (max(ends) if ends else None),
         })
         pe["effort_days"] += eff
 
+    # Consolidated role capacity & FTE feasibility (Phase 22)
+    import datetime as dt
+    span_weeks = 6.0
+    if starts and ends:
+        try:
+            d0 = dt.date.fromisoformat(min(starts)[:10])
+            d1 = dt.date.fromisoformat(max(ends)[:10])
+            span_weeks = max(1.0, round(((d1 - d0).days + 1) / 7.0, 1))
+        except ValueError:
+            span_weeks = 6.0
+    working_days_span = max(5.0, span_weeks * 5.0)
+    cons_resource_loading = []
+    for code, rv in sorted(role_map.items(), key=lambda x: -x[1]["days"]):
+        req_fte = round(rv["days"] / working_days_span, 2)
+        avail_fte = float(role_capacities[code]) if code in role_capacities and role_capacities[code] not in (None, "") else None
+        gap = round(max(0.0, req_fte - avail_fte), 2) if avail_fte is not None else None
+        r_stat = "UNVERIFIED" if avail_fte is None else ("CAPACITY_GAP" if gap > 1e-9 else "FEASIBLE")
+        cons_resource_loading.append({
+            "role": code, "title": rv["title"],
+            "retained_days": engine.xround(rv["days"], 1),
+            "shared_days": engine.xround(rv["shared_days"], 1),
+            "uc_specific_days": engine.xround(rv["uc_days"], 1),
+            "required_fte": req_fte, "available_fte": avail_fte,
+            "allocated_fte": round(min(req_fte, avail_fte), 2) if avail_fte is not None else req_fte,
+            "capacity_gap": gap, "status": r_stat,
+        })
+
+    # Recalculated consolidated cost from deduplicated roles + PM overhead + contingency
+    cons_del_cost = engine.xround(sum(v["cost"] for v in role_map.values()), 2)
+    cons_pmo_cost = engine.xround(dedup_pmo * float(rates.get("PM", 0.0)), 2)
+    cons_cont_cost = engine.xround((cons_del_cost + cons_pmo_cost) * cfg["contingency"], 2)
+    cons_tot_cost = engine.xround(cons_del_cost + cons_pmo_cost + cons_cont_cost, 2)
+
+    crit_n = sum(1 for i in validation_issues if i.get("severity") == "CRITICAL")
+    high_n = sum(1 for i in validation_issues if i.get("severity") == "HIGH")
+    cons_val_status = "BLOCKED" if crit_n > 0 else ("PROVISIONAL" if high_n > 0 else "VALIDATED")
+    cons_can_approve = (crit_n == 0 and standalone_critical_count == 0)
+
     roles_out = sorted(
         [{"role": v["role"], "title": v["title"], "days": engine.xround(v["days"], 1),
+          "shared_days": engine.xround(v["shared_days"], 1), "uc_days": engine.xround(v["uc_days"], 1),
           "cost": engine.xround(v["cost"], 2), "usecases": v["usecases"]}
          for v in role_map.values()],
         key=lambda x: (-x["days"], x["role"]),
@@ -484,8 +660,13 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
         key=lambda x: x["phase"],
     )
     primary_currency = sorted(currencies)[0] if currencies else "USD"
+    retained_shared_sum = engine.xround(sum(d["retained_effort"] for d in shared_deliverables_out), 1)
+    gross_shared_sum = engine.xround(sum(da["gross_effort"] for da in deduplication_audit), 1)
+    removed_sum = engine.xround(sum(da["removed_effort"] for da in deduplication_audit), 1)
+
     return {
         "client_id": client_id, "client_name": cname, "effort_only": _effort_only(),
+        "model_version": model.get("model_version"), "engine_version": engine.ENGINE_VERSION,
         "consolidation_group_id": active_group_id,
         "total_usecases": len(projects_list), "selected_usecases": sel_count,
         "estimated_usecases": est_count, "pending_usecases": sel_count - est_count,
@@ -504,32 +685,64 @@ def _build_consolidated(user: Dict[str, Any], client_id: str, selected_ids: Opti
         "range": {"low": engine.xround(sum_low, 1), "likely": dedup_tot, "high": engine.xround(sum_high, 1)},
         "cost": {
             "currency": primary_currency, "mixed_currencies": len(currencies) > 1,
-            "delivery_cost": engine.xround(sum_dcost, 2), "pm_overhead_cost": engine.xround(sum_pcost, 2),
-            "contingency_cost": engine.xround(sum_ccost, 2), "total_cost": engine.xround(sum_tcost, 2),
+            "delivery_cost": cons_del_cost, "pm_overhead_cost": cons_pmo_cost,
+            "contingency_cost": cons_cont_cost, "total_cost": cons_tot_cost,
         },
         "schedule": {
             "start_date": min(starts) if starts else None,
             "end_date": max(ends) if ends else None,
-            "average_fte": round(sum_avg_fte, 2),
+            "average_fte": round(sum(x["required_fte"] for x in cons_resource_loading), 2) if cons_resource_loading else 0.0,
         },
+        "validation_status": cons_val_status,
+        "can_approve": cons_can_approve,
         "usecases": usecases, "roles": roles_out, "phases": phases_out,
+        "resource_loading": cons_resource_loading,
         "shared_tasks": [
             {"task_id": t.get("task_id"), "task": t.get("task"), "phase": t.get("phase"),
              "primary_role": t.get("primary_role"), "effort_days": t.get("effort_days"),
+             "deliverable_id": t.get("deliverable_id") or "", "reuse_status": t.get("reuse_status") or "",
              "shared_task_key": t.get("shared_task_key")}
             for t in retained_shared_tasks
         ],
+        "shared_deliverables": shared_deliverables_out,
         "deduplication_audit": deduplication_audit,
         "excluded_projects": excluded_projects,
         "validation_issues": validation_issues,
+        "requirement_ownership": all_req_ownership,
+        "excluded_tasks": all_excluded_tasks,
+        "sizing_assumptions": all_sizing_assumptions,
+        "retained_tasks": [
+            {"task_id": t.get("task_id"), "task": t.get("task"), "phase": t.get("phase"),
+             "use_case": t.get("_project_name"), "primary_role": t.get("primary_role"),
+             "effort_days": t.get("effort_days"), "task_scope": t.get("task_scope"),
+             "requirement_refs": t.get("requirement_refs") or []}
+            for t in retained_all
+        ],
         "shared_dedup": {
-            "shared_task_count": len(shared_first),
-            "shared_effort_once": engine.xround(sum(shared_first.values()), 1),
-            "shared_effort_gross": engine.xround(shared_gross, 1),
-            "duplicated_shared_removed": engine.xround(max(0.0, shared_gross - sum(shared_first.values())), 1),
+            "shared_task_count": len(shared_deliverables_out),
+            "shared_effort_once": retained_shared_sum,
+            "shared_effort_gross": gross_shared_sum,
+            "duplicated_shared_removed": removed_sum,
             "deduplicated_total": dedup_tot,
         },
     }
+
+
+class ReuseOverridesIn(BaseModel):
+    reuse_overrides: Optional[Dict[str, Any]] = None
+    role_capacities: Optional[Dict[str, float]] = None
+
+
+@app.put("/api/clients/{client_id}/reuse-overrides")
+def set_client_reuse_overrides(client_id: str, body: ReuseOverridesIn, user=Depends(current_user)):
+    store.get_client(user, client_id)
+    cur = store.get_client_meta(client_id)
+    if body.reuse_overrides is not None:
+        cur["reuse_overrides"] = body.reuse_overrides
+    if body.role_capacities is not None:
+        cur["role_capacities"] = body.role_capacities
+    store.set_client_meta(client_id, cur)
+    return cur
 
 
 def _parse_selected_ids(projects: Optional[str]) -> Optional[set]:
@@ -553,15 +766,19 @@ def client_consolidated_xlsx(client_id: str, projects: Optional[str] = None, use
     ws = wb.active
     ws.title = "Summary"
     ws.append(["Client", data["client_name"]])
+    ws.append(["Model / Engine version", f"{data.get('model_version')} / {data.get('engine_version')}"])
+    ws.append(["Consolidation group", data.get("consolidation_group_id") or "-"])
+    ws.append(["Validation status", data.get("validation_status")])
     ws.append(["Use cases selected", f"{data['selected_usecases']} of {data['total_usecases']}"])
     ws.append(["Use cases estimated", f"{data['estimated_usecases']} of {data['selected_usecases']}"])
     ws.append(["Combined span", f"{data['schedule']['start_date'] or '-'} to {data['schedule']['end_date'] or '-'}"])
-    ws.append(["Total tasks", data["total_tasks"]])
+    ws.append(["Total retained tasks", data["total_tasks"]])
     ws.append([])
-    ws.append(["Line", "Person-days"])
+    ws.append(["Line", "Consolidated PD", "Gross Standalone PD"])
     for k, lbl in (("delivery", "Delivery tasks"), ("pm_tasks", "PM tasks"), ("pm_overhead", "PM overhead"), ("contingency", "Contingency"), ("total", "Total")):
-        ws.append([lbl, data["summary"][k]])
-    ws.append(["Total hours", data["effort_hours"]])
+        ws.append([lbl, data["summary"][k], data["gross_summary"][k]])
+    ws.append(["Removed shared effort (PD)", data["shared_dedup"]["duplicated_shared_removed"], ""])
+    ws.append(["Total hours (at 9h/PD)", data["effort_hours"], ""])
     if not data["effort_only"]:
         ws.append([])
         ws.append(["Total cost", data["cost"]["total_cost"], data["cost"]["currency"]])
@@ -577,9 +794,9 @@ def client_consolidated_xlsx(client_id: str, projects: Optional[str] = None, use
                    co.get("total_cost", 0), co.get("currency", "")])
 
     w3 = wb.create_sheet("By Role")
-    w3.append(["Role Code", "Role Title", "Total Person-days", "Cost", "Use cases"])
+    w3.append(["Role Code", "Role Title", "Total Person-days", "Shared Days", "UC-Specific Days", "Cost", "Use cases"])
     for r in data["roles"]:
-        w3.append([r["role"], r["title"], r["days"], r["cost"], ", ".join(r["usecases"])])
+        w3.append([r["role"], r["title"], r["days"], r.get("shared_days", 0), r.get("uc_days", 0), r["cost"], ", ".join(r["usecases"])])
 
     w4 = wb.create_sheet("By Phase")
     w4.append(["Phase", "Name", "Effort (PD)", "Earliest Start", "Latest End"])
@@ -587,22 +804,82 @@ def client_consolidated_xlsx(client_id: str, projects: Optional[str] = None, use
         w4.append([ph["phase"], ph["name"], ph["effort_days"], ph["start_date"] or "", ph["end_date"] or ""])
 
     w5 = wb.create_sheet("Shared Tasks")
-    w5.append(["Task ID", "Task", "Phase", "Primary role", "Retained Effort (PD)", "Shared-task key"])
-    for st in data.get("shared_tasks") or []:
-        w5.append([st.get("task_id"), st.get("task"), st.get("phase"), st.get("primary_role"), st.get("effort_days"), st.get("shared_task_key")])
+    w5.append(["Deliverable ID", "Deliverable", "Reuse status", "Shared foundation (PD)", "UC-specific (PD)", "Retained (PD)", "Removed (PD)", "Approval status", "Evidence"])
+    for sd in data.get("shared_deliverables") or []:
+        w5.append([sd.get("deliverable_id"), sd.get("deliverable_name"), sd.get("reuse_status"),
+                   sd.get("shared_foundation_effort"), sd.get("use_case_specific_effort"),
+                   sd.get("retained_effort"), sd.get("removed_effort"), sd.get("approval_status"), sd.get("reuse_evidence")])
 
     w6 = wb.create_sheet("Deduplication Audit")
-    w6.append(["Task ID", "Task", "Shared-task key", "Standalone occurrences", "Gross effort (PD)", "Retained effort (PD)", "Removed effort (PD)", "Reason"])
+    w6.append(["Task ID", "Task name", "Deliverable ID", "Reuse classification", "Applicable use cases",
+               "Standalone occurrences", "Gross effort", "Shared foundation effort",
+               "UC-001 retained effort", "UC-002 retained effort", "UC-003 retained effort",
+               "Cross-use-case effort", "Total retained effort", "Removed effort",
+               "Evidence", "Decision reason", "Approval status"])
     for da in data.get("deduplication_audit") or []:
-        w6.append([da.get("task_id"), da.get("task"), da.get("shared_task_key"), da.get("standalone_occurrences"),
-                   da.get("gross_effort"), da.get("retained_effort"), da.get("removed_effort"), da.get("reason")])
+        w6.append([da.get("task_id"), da.get("task"), da.get("deliverable_id"), da.get("reuse_classification"),
+                   da.get("applicable_use_cases"), da.get("standalone_occurrences"), da.get("gross_effort"),
+                   da.get("shared_foundation_effort"), da.get("uc1_retained"), da.get("uc2_retained"),
+                   da.get("uc3_retained"), da.get("cross_use_case_effort"), da.get("retained_effort"),
+                   da.get("removed_effort"), da.get("evidence"), da.get("reason"), da.get("approval_status")])
 
     w7 = wb.create_sheet("Validation")
-    w7.append(["Issue ID", "Severity", "Category", "Description", "Affected", "Recommendation"])
+    w7.append(["Source estimate ID", "Use-case ID", "Issue ID", "Severity", "Category", "Description", "Affected entity", "Recommendation", "Resolution status"])
     for iss in data.get("validation_issues") or []:
-        w7.append([iss.get("issue_id"), iss.get("severity"), iss.get("category"), iss.get("description"), iss.get("affected"), iss.get("recommendation")])
+        w7.append([iss.get("source_estimate_id"), iss.get("use_case_id"), iss.get("issue_id"), iss.get("severity"),
+                   iss.get("category"), iss.get("description"), iss.get("affected"), iss.get("recommendation"), iss.get("resolution_status", "Open")])
     for ex in data.get("excluded_projects") or []:
-        w7.append(["EXCLUDED-PROJ", "INFO", "Consolidation Isolation", ex.get("reason"), ex.get("name"), "Not part of active consolidation_group_id"])
+        w7.append(["CONSOLIDATED", ex.get("name"), "EXCLUDED-PROJ", "INFO", "Consolidation Isolation", ex.get("reason"), ex.get("name"), "Excluded by consolidation_group_id", "Resolved"])
+
+    w8 = wb.create_sheet("Requirement Ownership")
+    w8.append(["Use case", "Requirement ID", "Title", "Category", "Priority", "Source verified"])
+    for ro in data.get("requirement_ownership") or []:
+        w8.append([ro.get("use_case"), ro.get("requirement_id"), ro.get("title"), ro.get("category"), ro.get("priority"), "Yes" if ro.get("source_verified") else "No"])
+
+    w9 = wb.create_sheet("Task Traceability")
+    w9.append(["Task ID", "Task", "Phase", "Use case", "Role", "Effort (PD)", "Scope", "Requirement refs"])
+    for rt in data.get("retained_tasks") or []:
+        w9.append([rt.get("task_id"), rt.get("task"), rt.get("phase"), rt.get("use_case"), rt.get("primary_role"),
+                   rt.get("effort_days"), rt.get("task_scope"), ", ".join(rt.get("requirement_refs") or [])])
+
+    w10 = wb.create_sheet("Resource Loading")
+    w10.append(["Role", "Title", "Retained days", "Shared days", "UC-specific days", "Required FTE", "Available FTE", "Allocated FTE", "Capacity gap", "Status"])
+    for rl in data.get("resource_loading") or []:
+        w10.append([rl.get("role"), rl.get("title"), rl.get("retained_days"), rl.get("shared_days"), rl.get("uc_specific_days"),
+                    rl.get("required_fte"), rl.get("available_fte") if rl.get("available_fte") is not None else "Unknown",
+                    rl.get("allocated_fte"), rl.get("capacity_gap") if rl.get("capacity_gap") is not None else "Unknown", rl.get("status")])
+
+    w11 = wb.create_sheet("Schedule")
+    w11.append(["Phase", "Name", "Start", "End", "Effort (PD)"])
+    for ph in data["phases"]:
+        w11.append([ph["phase"], ph["name"], ph["start_date"] or "", ph["end_date"] or "", ph["effort_days"]])
+
+    w12 = wb.create_sheet("Sizing Assumptions")
+    w12.append(["Use case", "Parameter", "Value", "Status"])
+    for sa in data.get("sizing_assumptions") or []:
+        w12.append([sa.get("use_case"), sa.get("parameter"), sa.get("value"), sa.get("status")])
+
+    w13 = wb.create_sheet("Excluded Tasks")
+    w13.append(["Use case", "Task ID", "Phase", "Task", "Reason", "Excluded by"])
+    for et in data.get("excluded_tasks") or []:
+        w13.append([et.get("use_case"), et.get("task_id"), et.get("phase"), et.get("task"), et.get("reason"), et.get("excluded_by")])
+
+    w14 = wb.create_sheet("Unresolved Decisions")
+    w14.append(["Type", "ID", "Description", "Status"])
+    for sd in data.get("shared_deliverables") or []:
+        if sd.get("reuse_status") == "UNRESOLVED":
+            w14.append(["Shared Deliverable", sd.get("deliverable_id"), sd.get("deliverable_name"), "Unresolved"])
+
+    w15 = wb.create_sheet("Reconciliation")
+    w15.append(["Metric", "Value"])
+    w15.append(["Retained Delivery (PD)", data["summary"]["delivery"]])
+    w15.append(["Retained PM Tasks (PD)", data["summary"]["pm_tasks"]])
+    w15.append(["Recalculated PM Overhead 12% (PD)", data["summary"]["pm_overhead"]])
+    w15.append(["Recalculated Contingency 10% (PD)", data["summary"]["contingency"]])
+    w15.append(["Consolidated Total (PD)", data["summary"]["total"]])
+    w15.append(["Consolidated Hours (9h/PD)", data["effort_hours"]])
+    w15.append(["Gross Standalone Total (PD)", data["gross_summary"]["total"]])
+    w15.append(["Removed Shared Effort (PD)", data["shared_dedup"]["duplicated_shared_removed"]])
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -1369,6 +1646,7 @@ def split_use_cases(regenerate: int = 0, s: store.Scope = Depends(editable_scope
                 "estimate_id": (latest_c["id"] if latest_c else None),
                 "reused": True,
             })
+        reused.sort(key=lambda x: x["use_case"])
         return {"client_id": s.client_id, "created": reused, "reused": True}
 
     parent = store.get_project(s)

@@ -240,12 +240,14 @@ def validate_estimate(
                    f"Requirement(s) belonging to another use case appear inside '{owner_cap}': {', '.join(leaked_reqs[:8])}.",
                    ", ".join(leaked_reqs[:8]), "Remove unrelated requirements from this split use-case project.")
 
-    # VAL-TASK-001: unsupported selected tasks
+    # VAL-TASK-001: unsupported selected tasks (uses exact same evaluator as engine.build_tasks)
     if effective_config is not None:
         unsupported = []
         for t in active_tasks:
-            ok, reason, _, _ = domain_model.evaluate_task_applicability(t, effective_config, tier=tier, domain=prof.get("domain") or "AI / GenAI")
-            if not ok:
+            dec = domain_model.evaluate_task_applicability_decision(
+                t, effective_config, requirements, tier=tier, domain=prof.get("domain") or "AI / GenAI"
+            )
+            if not dec["applicable"]:
                 unsupported.append(t.get("task_id"))
         if unsupported:
             add_id("VAL-TASK-001", "CRITICAL", "Unsupported Selected Tasks",
