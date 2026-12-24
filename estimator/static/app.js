@@ -558,6 +558,18 @@ function subSummary(el) {
     ${(r.excluded_roles || []).length ? `<div class="banner warn"><b>Excluded role(s):</b> ${esc(r.excluded_roles.map((c) => ((S.st.roles || []).find((x) => x.code === c) || {}).title || c).join(", "))}. Tasks led by these roles are left out of this estimate. <a data-go-sub="parameters">Change</a></div>` : ""}
     ${(r.excluded_phases || []).length ? `<div class="banner warn"><b>Phase-focused estimate (${18 - r.excluded_phases.length} of 18 phases included).</b> Excluded phase(s): ${esc(r.excluded_phases.join(", "))}. <a data-go-sub="parameters">Change</a></div>` : ""}
     ${r.classification ? `<div class="banner info"><b>Classification:</b> ${esc(r.classification.primary_domain)}${r.classification.solution_subtype ? ` · ${esc(r.classification.solution_subtype)}` : ""} · AI app required: <b>${r.classification.ai_application_required ? "Yes" : "No"}</b> <span class="hint">(${Math.round((r.classification.confidence || 0) * 100)}% confidence — ${esc(r.classification.reasoning || "")})</span></div>` : ""}
+    ${(r.use_case_breakdown || []).length >= 2 ? (() => {
+      const ucs = r.use_case_breakdown;
+      const directSum = ucs.reduce((a, u) => a + (Number(u.effort_days) || 0), 0) || 1;
+      const mult = (r.summary.total || directSum) / directSum;
+      return `<div class="card"><div class="card-head"><div><h3>Separate &amp; consolidated use-case estimations (${ucs.filter((u) => u.use_case !== "Shared Infrastructure & Governance").length} use cases detected)</h3>
+        <div class="hint">Each detected use case is shown separately alongside shared infrastructure/governance and the consolidated total.</div></div>
+        <span class="badge ok">Consolidated: ${fmt(r.summary.total)} PD</span></div>
+        <table class="small"><thead><tr><th>Use case / Shared</th><th>Requirements</th><th class="num">Tasks</th><th class="num">Direct PD</th><th class="num">Share</th><th class="num">Loaded PD (incl. PM &amp; cont.)</th></tr></thead><tbody>
+        ${ucs.map((u) => { const d = Number(u.effort_days) || 0; return `<tr><td><b>${esc(u.use_case)}</b></td><td class="mono muted">${esc((u.requirements || []).join(", ") || "—")}</td><td class="num">${(u.task_ids || []).length}</td><td class="num">${fmt(d, 1)}</td><td class="num">${Math.round(d / directSum * 100)}%</td><td class="num"><b>${fmt(d * mult, 1)}</b></td></tr>`; }).join("")}
+        <tr style="font-weight:700;border-top:2px solid var(--line)"><td>CONSOLIDATED TOTAL</td><td></td><td class="num">${ucs.reduce((a, u) => a + (u.task_ids || []).length, 0)}</td><td class="num">${fmt(directSum, 1)}</td><td class="num">100%</td><td class="num">${fmt(r.summary.total, 1)}</td></tr>
+        </tbody></table></div>`;
+    })() : ""}
     ${r.security_audit && (r.security_audit.security_controls || []).length ? `<div class="banner info"><b>Security controls detected:</b> ${esc(r.security_audit.security_controls.join(", "))} · Recommended posture: <b>${esc(r.security_audit.recommended_security_posture)}</b>${r.security_audit.security_review_required ? " · Security review required" : ""}</div>` : ""}
     ${r.validation ? `<div class="card"><div class="card-head"><div><h3>Pre-export validation &amp; maturity</h3><div class="hint">${r.validation.can_approve ? "No critical blockers remain." : "Critical issue(s) block final approval until resolved."}</div></div>
       <div class="row"><span class="badge ${r.validation.estimate_status === "Reviewed" ? "ok" : "warn"}">${esc(r.validation.estimate_status)}</span>
