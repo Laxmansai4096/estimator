@@ -1204,6 +1204,71 @@ def tailoring_accept(body: TailorAccept, s: store.Scope = Depends(editable_scope
     return t
 
 
+@app.post(P + "/split-use-cases")
+def split_use_cases(s: store.Scope = Depends(editable_scope), user=Depends(current_user)):
+    """Create one independent project per detected use case, copy only its requirements
+    (plus shared requirements), set usecases=1, and calculate each use case's own estimate."""
+    ests = store.list_estimates(s)
+    if not ests:
+        raise HTTPException(400, "Calculate an estimate first so use cases are detected.")
+    latest = store.get_estimate(s, ests[0]["id"])["result"]
+    uc_bd = [u for u in (latest.get("use_case_breakdown") or [])
+             if u.get("use_case") and u.get("use_case") != "Shared Infrastructure & Governance"]
+    if len(uc_bd) < 2:
+        raise HTTPException(400, "At least two independent use cases must be detected to split.")
+    parent = store.get_project(s)
+    parent_prof = dict(parent["profile"] or {})
+    all_reqs = store.list_requirements(s)
+    shared_bucket = next((u for u in (latest.get("use_case_breakdown") or [])
+                          if u.get("use_case") == "Shared Infrastructure & Governance"), {})
+    shared_refs = set(shared_bucket.get("requirements") or [])
+    existing_names = {p["name"].strip().lower() for p in store.list_projects(user, s.client_id)}
+    created = []
+    for idx, uc in enumerate(uc_bd, 1):
+        uc_name = str(uc["use_case"]).strip()[:120]
+        proj_name = f"UC-{idx:03d}: {uc_name}"
+        if proj_name.lower() in existing_names:
+            n = 2
+            while f"{proj_name} ({n})".lower() in existing_names:
+                n += 1
+            proj_name = f"{proj_name} ({n})"
+        existing_names.add(proj_name.lower())
+        cs = store.create_project(user, s.client_id, proj_name)
+        new_prof = json.loads(json.dumps(parent_prof))
+        # Each independent use case is sized as 1 use case (not the combined count)
+        new_prof["usecases"] = {"value": 1, "source": "architect", "evidence": f"Split from {parent['name']} ({uc_name})"}
+        new_prof.pop("_scope", None)
+        uc_refs = set(uc.get("requirements") or [])
+        keep_reqs = [r for r in all_reqs if r.get("kind") == "profile" or r.get("ref") in uc_refs or r.get("ref") in shared_refs]
+        intake_lines = [f"Use Case: {uc_name}", f"Parent project: {parent['name']}"]
+        for r in keep_reqs:
+            if r.get("kind") != "profile":
+                intake_lines.append(f"\n[{r.get('ref')}] {r.get('title')}: {r.get('description')}")
+        store.update_project(cs, intake_text="\n".join(intake_lines), profile_json=new_prof)
+        for r in keep_reqs:
+            if r.get("kind") == "profile":
+                continue
+            rid = store.add_requirement(cs, {
+                "ref": r["ref"], "title": r["title"], "description": r["description"],
+                "category": r.get("category", "Functional"), "priority": r.get("priority", "Must"),
+            })
+            store.update_requirement(cs, rid, status=r.get("status", "open"), confidence=float(r.get("confidence") or 0.5),
+                                     rubric=r.get("rubric") or {}, source_verified=int(r.get("source_verified", 1)))
+        est_out = create_estimate(quick=1, s=cs)
+        created.append({
+            "project_id": cs.project_id,
+            "name": proj_name,
+            "use_case": uc_name,
+            "requirements_count": len(uc_refs),
+            "total": est_out["result"]["summary"]["total"],
+            "effort_hours": est_out["result"]["effort_hours"],
+            "version": est_out["version"],
+            "estimate_id": est_out["id"],
+        })
+    store.audit(s, "project.split_use_cases", f"created {len(created)} independent use-case projects")
+    return {"client_id": s.client_id, "created": created}
+
+
 @app.post(P + "/estimates")
 def create_estimate(quick: int = 0, s: store.Scope = Depends(editable_scope)):
     model = _model_with_custom_roles(s, model_store.get_model())

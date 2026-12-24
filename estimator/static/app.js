@@ -563,8 +563,9 @@ function subSummary(el) {
       const directSum = ucs.reduce((a, u) => a + (Number(u.effort_days) || 0), 0) || 1;
       const mult = (r.summary.total || directSum) / directSum;
       return `<div class="card"><div class="card-head"><div><h3>Separate &amp; consolidated use-case estimations (${ucs.filter((u) => u.use_case !== "Shared Infrastructure & Governance").length} use cases detected)</h3>
-        <div class="hint">Each detected use case is shown separately alongside shared infrastructure/governance and the consolidated total.</div></div>
-        <span class="badge ok">Consolidated: ${fmt(r.summary.total)} PD</span></div>
+        <div class="hint">Review each use case's share below, or split into <b>separate independent projects</b> (each with its own estimate, schedule, roles, Excel/PDF/PPTX, and deduplicated client rollup).</div></div>
+        <div class="row"><span class="badge ok">Consolidated: ${fmt(r.summary.total)} PD</span>
+          <button class="btn sm primary" id="split-ucs" type="button" ${S.busy ? "disabled" : ""}>⚡ Split into separate projects &amp; estimate each</button></div></div>
         <table class="small"><thead><tr><th>Use case / Shared</th><th>Requirements</th><th class="num">Tasks</th><th class="num">Direct PD</th><th class="num">Share</th><th class="num">Loaded PD (incl. PM &amp; cont.)</th></tr></thead><tbody>
         ${ucs.map((u) => { const d = Number(u.effort_days) || 0; return `<tr><td><b>${esc(u.use_case)}</b></td><td class="mono muted">${esc((u.requirements || []).join(", ") || "—")}</td><td class="num">${(u.task_ids || []).length}</td><td class="num">${fmt(d, 1)}</td><td class="num">${Math.round(d / directSum * 100)}%</td><td class="num"><b>${fmt(d * mult, 1)}</b></td></tr>`; }).join("")}
         <tr style="font-weight:700;border-top:2px solid var(--line)"><td>CONSOLIDATED TOTAL</td><td></td><td class="num">${ucs.reduce((a, u) => a + (u.task_ids || []).length, 0)}</td><td class="num">${fmt(directSum, 1)}</td><td class="num">100%</td><td class="num">${fmt(r.summary.total, 1)}</td></tr>
@@ -579,6 +580,14 @@ function subSummary(el) {
       </tbody></table>` : `<div class="small muted">All validation checks passed.</div>`}</div>` : ""}
     ${estimateView(e)}`;
   el.querySelectorAll("[data-go-sub]").forEach((a) => (a.onclick = () => goTab("estimate", a.dataset.goSub)));
+  const sp = $("split-ucs");
+  if (sp) sp.onclick = () => run("Creating separate use-case projects and estimating each...", async () => {
+    const res = await api("POST", P() + "/split-use-cases");
+    await loadProjects(S.cid);
+    const ids = (res.created || []).map((x) => x.project_id);
+    await openConsolidated(S.cid, "consolidated", ids);
+    toast(`Created & estimated ${ids.length} separate use-case projects!`);
+  });
 }
 function scopeCard() {
   const sc = S.st.scope;
@@ -979,6 +988,14 @@ function subSizing(el) {
           <td class="num"><b>${qty(b.quantity)}</b></td><td>${esc(b.unit)}</td><td>${esc(b.environment)}</td><td>${esc(b.licence)}</td></tr>`).join("")}</tbody></table></div>`
         : `<p class="muted">Not written yet. It is written together with the solution: open <a data-go-sub="solution">Solution &amp; design</a>.</p>`}</div>`;
   el.querySelectorAll("[data-go-sub]").forEach((a) => (a.onclick = () => goTab("estimate", a.dataset.goSub)));
+  const sp = $("split-ucs");
+  if (sp) sp.onclick = () => run("Creating separate use-case projects and estimating each...", async () => {
+    const res = await api("POST", P() + "/split-use-cases");
+    await loadProjects(S.cid);
+    const ids = (res.created || []).map((x) => x.project_id);
+    await openConsolidated(S.cid, "consolidated", ids);
+    toast(`Created & estimated ${ids.length} separate use-case projects!`);
+  });
   const sv = $("sz-save"); if (sv) sv.onclick = () => {
     const body = {}; el.querySelectorAll("[data-sz]").forEach((i) => { const cur = sz.inputs.find((v) => v.field === i.dataset.sz); if (Number(i.value) !== Number(cur.value)) body[i.dataset.sz] = i.value; });
     if (!Object.keys(body).length) return toast("Change a value first.", true);
