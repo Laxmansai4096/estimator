@@ -487,7 +487,32 @@ async function recalc() {
   const e = await api("POST", P() + "/estimates?quick=1");
   await loadProject(); S.estimate = e;
   if (e.files && e.files.problem) toast(e.files.problem, true); else toast(changeText(e));
+  promptSplitUseCases(e);
   return e;
+}
+function promptSplitUseCases(e) {
+  const ucs = ((e && e.result && e.result.use_case_breakdown) || []).filter((u) => u.use_case && u.use_case !== "Shared Infrastructure & Governance");
+  if (ucs.length < 2) return;
+  const key = `${S.pid}:${ucs.map((u) => u.use_case).join("|")}`;
+  S.splitPrompted = S.splitPrompted || {};
+  if (S.splitPrompted[key]) return;
+  S.splitPrompted[key] = true;
+  modal(`<form><h3>${ucs.length} independent use cases detected</h3>
+    <p class="small">This document contains <b>${ucs.length} separate use cases</b>:</p>
+    <ul class="small" style="margin:6px 0 10px 18px">${ucs.map((u) => `<li><b>${esc(u.use_case)}</b> — ${(u.requirements || []).length} req(s), ${fmt(u.effort_days, 1)} direct PD</li>`).join("")}</ul>
+    <p class="small">Would you like to treat each as a <b>separate use-case project</b>, generate individual estimates for each, and open one <b>deduplicated consolidated client estimate</b>?</p>
+    <div class="row"><span class="spacer"></span>
+      <button type="button" class="btn" data-close>Keep combined</button>
+      <button type="submit" class="btn primary">Yes, split &amp; estimate each</button></div></form>`,
+    async () => {
+      await run("Creating separate use-case projects and estimating each...", async () => {
+        const res = await api("POST", P() + "/split-use-cases");
+        await loadProjects(S.cid);
+        const ids = (res.created || []).map((x) => x.project_id);
+        await openConsolidated(S.cid, "consolidated", ids);
+        toast(`Created & estimated ${ids.length} separate use-case projects!`);
+      });
+    });
 }
 
 // ------------------------------------------------------------------ estimate tab
